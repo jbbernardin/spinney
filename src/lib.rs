@@ -57,10 +57,12 @@
 
 #![forbid(unsafe_code)]
 
+mod flat;
 mod model;
 mod naive;
 mod parser;
 
+pub use flat::Flat;
 pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
 pub use naive::Naive;
 
