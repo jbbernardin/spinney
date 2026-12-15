@@ -2,5 +2,6 @@
 name = "spinney"
 version = "0.1.0"
 edition = "2024"
+# TODO: Declare rust-version and license.
 
 [dependencies]
