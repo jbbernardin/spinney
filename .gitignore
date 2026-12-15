@@ -1,2 +1,4 @@
 /target
-# TODO: Exclude local environment secrets.
+Cargo.lock
+.env
+.env.*

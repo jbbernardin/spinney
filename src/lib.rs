@@ -1,3 +1,6 @@
-//! spinney
+//! `spinney`: low-latency single-row inference for LightGBM models in pure Rust.
 //!
-//! TODO: Document the library's purpose and development status.
+//! # Status
+//!
+//! This crate is pre-alpha. Only initial project scaffolding is present; model
+//! parsing and inference engines are not implemented yet.
