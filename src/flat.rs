@@ -454,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_feature_index_above_flat_packing_limit() {
+    fn rejects_oversized_header_without_feature_names() {
         let too_wide = format!(
             "tree\nversion=v4\nnum_class=1\nnum_tree_per_iteration=1\nmax_feature_idx={}\nobjective=regression\nTree=0\nnum_leaves=1\nleaf_value=1\nend of trees\n",
             MAX_FEATURE_IDX + 1

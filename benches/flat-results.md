@@ -22,6 +22,10 @@ cargo bench --bench baselines -- --warm-up-time 0.2 --measurement-time 0.5 --sam
 
 ## Run details
 
+The run used local revision `2b37357` before the branch was rebased.
+Subsequent changes affected CI, cache publication, dependency pinning,
+tests and documentation. The timed prediction code is unchanged.
+
 - Run ID: `flat-2b37357-065144`
 - Machine: `host-956f24351596`
 - CPU: `Apple M3`
