@@ -101,6 +101,8 @@ fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::Bosk => "bosk",
         Baseline::Lleaves => "lleaves",
         Baseline::QuickScorerRs => "quickscorer_rs",
+        Baseline::Naive => "naive",
+        Baseline::Flat => "flat",
     }
 }
 
@@ -110,6 +112,8 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::Bosk => 1,
         Baseline::Lleaves => 2,
         Baseline::QuickScorerRs => 3,
+        Baseline::Naive => 4,
+        Baseline::Flat => 5,
     }
 }
 
@@ -497,7 +501,9 @@ fn format_report(
                     row.agreement.rows_checked
                 )
             }
-            Baseline::Bosk | Baseline::Lleaves => format!("{:.2e}", row.agreement.max_abs_diff),
+            Baseline::Bosk | Baseline::Lleaves | Baseline::Naive | Baseline::Flat => {
+                format!("{:.2e}", row.agreement.max_abs_diff)
+            }
         };
         let _ = writeln!(
             out,
@@ -542,7 +548,7 @@ fn format_report(
     }
     let _ = writeln!(
         out,
-        "- `bosk` 0.1.0 has no raw-score API; for binary models its in-memory header is normalized to `objective=regression` so all four baselines execute raw-score traversal."
+        "- `bosk` 0.1.0 has no raw-score API; for binary models its in-memory header is normalized to `objective=regression` so all engines execute raw-score traversal."
     );
 
     out
@@ -569,7 +575,8 @@ fn benchmark_baselines(criterion: &mut Criterion) {
     let mut rendered_rows: Vec<RenderedCaseRow> = Vec::new();
 
     for loaded in &cases {
-        let eligible = support::baselines(loaded.leaves, QUICKSCORER_LEAF_LIMIT);
+        let mut eligible = support::baselines(loaded.leaves, QUICKSCORER_LEAF_LIMIT);
+        eligible.extend([Baseline::Naive, Baseline::Flat]);
         let mut prepared: Vec<(Baseline, Box<dyn Predictor>)> = Vec::with_capacity(eligible.len());
         let mut prep_errors: Vec<String> = Vec::new();
 
