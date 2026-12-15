@@ -22,7 +22,7 @@ categories = ["science", "algorithms"]
 spinney-bench-provenance = { path = "benches/provenance" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-bosk = { version = "0.1", default-features = false }
+bosk = { version = "=0.1.0", default-features = false }
 criterion = { version = "0.5", default-features = false }
 quickscorer = { git = "https://github.com/leomanne/quickscorer-rs", rev = "8314d03b5ef2d15385f8d0cd86d8f281d11b2d49" }
 

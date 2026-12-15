@@ -13,7 +13,7 @@ The core crate (`[dependencies]`) has zero dependencies. The benchmark-only
 - `serde` and `serde_json` decode case metadata and Criterion estimates.
 - `criterion = { version = "0.5", default-features = false }`: Criterion harness
   required by `PLAN.md` section 5.
-- `bosk = { version = "0.1", default-features = false }`: pure-Rust LightGBM
+- `bosk = { version = "=0.1.0", default-features = false }`: pure-Rust LightGBM
   text-model baseline (`default-features = false` disables ONNX/CatBoost).
 - `quickscorer = { git = "https://github.com/leomanne/quickscorer-rs", rev = "8314d03b5ef2d15385f8d0cd86d8f281d11b2d49" }`:
   QuickScorer bitvector baseline; not published on crates.io, so pinned to an

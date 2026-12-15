@@ -1234,11 +1234,13 @@ pub(crate) mod unix_ffi {
             )));
         }
 
+        // A killed linker must never leave a partial library at the cache key.
+        let pending = lib_path.with_extension(format!("{}.tmp", std::process::id()));
         let link_output = Command::new(&env_info.cc)
             .args([
                 "-shared",
                 "-o",
-                &lib_path.to_string_lossy(),
+                &pending.to_string_lossy(),
                 &obj_path.to_string_lossy(),
                 "-lm",
             ])
@@ -1255,6 +1257,7 @@ pub(crate) mod unix_ffi {
                 }
             })?;
         if !link_output.status.success() {
+            let _ = fs::remove_file(&pending);
             let stderr = String::from_utf8_lossy(&link_output.stderr)
                 .trim()
                 .to_string();
@@ -1264,7 +1267,10 @@ pub(crate) mod unix_ffi {
             )));
         }
 
-        Ok(())
+        fs::rename(&pending, lib_path).map_err(|err| {
+            let _ = fs::remove_file(&pending);
+            PrepareError::Failed(format!("cannot publish {}: {err}", lib_path.display()))
+        })
     }
 
     pub(crate) fn prepare_lleaves_from_library(
