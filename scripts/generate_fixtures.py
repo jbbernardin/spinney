@@ -1,4 +1,12 @@
-"""Generate the small LightGBM reference corpus with LightGBM 4.6.0 and NumPy.
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#   "lightgbm==4.6.0",
+#   "numpy==2.5.5",
+#   "scipy==1.18.1",
+# ]
+# ///
+"""Generate the small LightGBM reference corpus with pinned LightGBM 4.6.0 and NumPy.
 
 For each named case, write model.txt (Booster.save_model), inputs.csv
 (one row per prediction, in model feature order), raw.csv and transformed.csv
@@ -8,7 +16,34 @@ float64 values. Use nan, inf and -inf for nonfinite inputs.
 Regeneration must reproduce the checked-in files. Include regression and
 binary splits, a constant tree and a 255-leaf tree. Exercise NaN at splits
 of all three missing types, zero at a Zero split, both infinities and exact
-threshold equality. Run this script directly to refresh tests/fixtures.
+threshold equality.
+
+Verified LightGBM v4.6.0 text-model behaviors covered by this corpus:
+- Single-leaf trees (num_leaves=1) still emit split_feature=, decision_type=,
+  threshold=, left_child=, and right_child= with empty values; leaf_value
+  already holds the boost_from_average init score with shrinkage applied
+  (src/io/tree.cpp, include/LightGBM/tree.h).
+- Binary sigmoid is inline on the objective line (e.g.
+  "objective=binary sigmoid:0.5"), not a separate key
+  (src/boosting/gbdt_model_text.cpp, src/objective/binary_objective.hpp).
+- decision_type uses kCategoricalMask=1 (bit 0), kDefaultLeftMask=2 (bit 1),
+  and MissingType=(dt >> 2) & 3 (0=None, 1=Zero, 2=NaN), yielding values
+  2, 4, 6, 8, and 10 across these numerical fixtures
+  (include/LightGBM/tree.h, include/LightGBM/bin.h).
+- Missing Zero checks the double range [-kZeroThreshold, kZeroThreshold]
+  with kZeroThreshold=1e-35f widened to double, after mapping NaN to 0.0
+  for every missing type except NaN; numerical splits compare double input
+  <= double threshold (include/LightGBM/meta.h, include/LightGBM/tree.h).
+
+Usage and verification:
+- CI runs Rust checks only; the Python fixture contract check is run by hand
+  when refreshing fixtures because byte-for-byte regeneration depends on
+  pinned package versions and host math libraries.
+- Refresh fixtures:
+    uv run --script scripts/generate_fixtures.py
+- Verify fixture freshness, bit-exact raw predictions, and case coverage:
+    uv run --with lightgbm==4.6.0 --with numpy==2.5.5 --with scipy==1.18.1 \
+      python -B -m unittest discover -s tests -v
 """
 
 from pathlib import Path
@@ -400,11 +435,16 @@ def _case_leaves_255(output_dir: Path) -> None:
     )
 
     def build_inputs(reloaded: lgb.Booster) -> np.ndarray:
-        # Pick training rows spanning all four 64-leaf bitvector buckets (0..254).
+        # Pick training rows spanning all four 64-leaf LightGBM index ranges
+        # (0..254) in tree 0 so leaves above 128 are guaranteed to be exercised.
         train_leaves = reloaded.predict(x_train, pred_leaf=True, num_threads=1)[:, 0]
         selected: list[np.ndarray] = []
         for low, high in [(0, 64), (64, 128), (128, 192), (192, 255)]:
             indices = np.flatnonzero((train_leaves >= low) & (train_leaves < high))
+            if len(indices) == 0:
+                raise AssertionError(
+                    f"leaves_255: no training rows landed in LightGBM leaf range [{low}, {high})"
+                )
             for idx in indices[:3]:
                 selected.append(x_train[idx])
         edge = [
