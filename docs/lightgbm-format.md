@@ -69,8 +69,10 @@ Verified against `Tree::ToString` and `Tree::Tree` in `src/io/tree.cpp`,
   blank line.
 - Scalar fields:
   - `num_leaves=L` (required, `L >= 1`).
-  - `num_cat=C` (required). Only `0` is in scope; reject `num_cat > 0` (or any
-    `cat_boundaries` / `cat_threshold` fields) at load time.
+  - `num_cat=C` is required. [LightGBM's tree reader](https://github.com/microsoft/LightGBM/blob/v4.6.0/src/io/tree.cpp#L711-L715)
+    calls `Log::Fatal` if the key is absent. Spinney supports only `0` and
+    rejects categorical splits at load time, including trees with
+    `cat_boundaries` or `cat_threshold` fields.
   - `is_linear=0|1` (optional in `Tree::Tree`, defaults to `0`). Only `0` is
     in scope; reject `is_linear != 0` at load time.
   - `shrinkage=<float>` (optional in `Tree::Tree`, defaults to `1.0`).
@@ -86,9 +88,8 @@ Verified against `Tree::ToString` and `Tree::Tree` in `src/io/tree.cpp`,
     - `leaf_value` (required) has `L` entries (serialized at `:.17g`
       precision).
     - `leaf_count` (optional in `Tree::Tree`) has `L` entries when emitted.
-    - `leaf_weight` has `L` entries when `L > 1`, **except** when `L = 1`,
-      where `leaf_weight=` may be empty (0 entries) or have 1 entry (see
-      Section 3).
+    - For `L > 1`, `leaf_weight` has `L` entries. For `L = 1`, it may be
+      empty or contain one entry (see Section 3).
 - Shrinkage and initial score:
   - During training, LightGBM applies `Tree::Shrinkage` and `Tree::AddBias`
     directly to `leaf_value_`.

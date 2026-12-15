@@ -40,14 +40,13 @@ docs/lightgbm-format.md for the full upstream-verified specification):
   <= double threshold (include/LightGBM/meta.h, include/LightGBM/tree.h).
 
 Usage and verification:
-- CI runs Rust checks only; the Python fixture contract check is run by hand
-  when refreshing fixtures because byte-for-byte regeneration depends on
-  pinned package versions and host math libraries.
+- CI runs the fixture contract on macOS with Python 3.13 and OpenMP.
+  Both commands use the dependency versions declared above. Other platforms
+  may produce different bytes when retraining due to host math libraries.
 - Refresh fixtures:
     uv run --script scripts/generate_fixtures.py
 - Verify fixture freshness, bit-exact raw predictions, and case coverage:
-    uv run --with lightgbm==4.6.0 --with numpy==2.5.5 --with scipy==1.18.1 \
-      python -B -m unittest discover -s tests -v
+    uv run --with-requirements scripts/generate_fixtures.py python -B -m unittest discover -s tests -p 'test_generate_fixtures.py' -v
 """
 
 from pathlib import Path
@@ -118,6 +117,9 @@ def _threshold_rows(
     """Build rows exercising exact thresholds and 1-ULP neighbors on root splits."""
     rows: list[np.ndarray] = []
     seen: set[tuple[int, float]] = set()
+    # Each case probes at most two distinct roots to keep the corpus small.
+    # Roots are always reached. A deeper probe would also need to satisfy
+    # every ancestor split, even when an ancestor uses the same feature.
     for split in _root_splits(model):
         feat = int(split["split_feature"])
         thresh = float(split["threshold"])

@@ -29,3 +29,21 @@ jobs:
         run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  fixtures:
+    name: LightGBM fixture contract
+    # Byte-exact retraining depends on the host math libraries.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install OpenMP and uv
+        run: |
+          brew list --versions libomp || brew install libomp
+          python -m pip install uv==0.12.7
+      - name: Check fixture coverage, predictions and byte-exact regeneration
+        run: |
+          uv run --with-requirements scripts/generate_fixtures.py \
+            python -B -m unittest discover -s tests -p 'test_generate_fixtures.py' -v
