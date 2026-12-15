@@ -1,6 +1,6 @@
-//! `spinney`: low-latency single-row inference for LightGBM models in pure Rust.
-//!
-//! # Status
-//!
-//! This crate is pre-alpha. Only initial project scaffolding is present; model
-//! parsing and inference engines are not implemented yet.
+//! Parsing for numerical LightGBM text models.
+
+mod model;
+mod parser;
+
+pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
