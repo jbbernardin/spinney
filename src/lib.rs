@@ -1,14 +1,5 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Parsing for numerical LightGBM text models.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod model;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
