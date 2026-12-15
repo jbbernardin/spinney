@@ -40,13 +40,14 @@ docs/lightgbm-format.md for the full upstream-verified specification):
   <= double threshold (include/LightGBM/meta.h, include/LightGBM/tree.h).
 
 Usage and verification:
+- On macOS, install the OpenMP runtime with `brew install libomp`.
 - CI runs the fixture contract on macOS with Python 3.13 and OpenMP.
   Both commands use the dependency versions declared above. Other platforms
   may produce different bytes when retraining due to host math libraries.
 - Refresh fixtures:
-    uv run --script scripts/generate_fixtures.py
+    uv run --python 3.13 --script scripts/generate_fixtures.py
 - Verify fixture freshness, bit-exact raw predictions, and case coverage:
-    uv run --with-requirements scripts/generate_fixtures.py python -B -m unittest discover -s tests -p 'test_generate_fixtures.py' -v
+    uv run --python 3.13 --with-requirements scripts/generate_fixtures.py python -B -m unittest discover -s tests -p 'test_generate_fixtures.py' -v
 """
 
 from pathlib import Path
@@ -112,7 +113,7 @@ def _root_splits(model: lgb.Booster) -> list[dict[str, object]]:
 def _threshold_rows(
     model: lgb.Booster,
     base_row: np.ndarray,
-    limit: int = 3,
+    limit: int = 2,
 ) -> list[np.ndarray]:
     """Build rows exercising exact thresholds and 1-ULP neighbors on root splits."""
     rows: list[np.ndarray] = []

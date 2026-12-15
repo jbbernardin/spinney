@@ -45,5 +45,5 @@ jobs:
           python -m pip install uv==0.12.7
       - name: Check fixture coverage, predictions and byte-exact regeneration
         run: |
-          uv run --with-requirements scripts/generate_fixtures.py \
+          uv run --python 3.13 --with-requirements scripts/generate_fixtures.py \
             python -B -m unittest discover -s tests -p 'test_generate_fixtures.py' -v
