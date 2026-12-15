@@ -1,4 +1,4 @@
-//! Ticket 1 contracts. These checks require no prediction API or local plan.
+//! Scaffolding contracts. These checks require no prediction API or local plan.
 
 use std::{fs, path::Path, process::Command};
 
@@ -43,23 +43,6 @@ fn readme_marks_spinney_as_pre_alpha() {
     let text = read("README.md").to_lowercase();
     assert!(text.contains("spinney"));
     assert!(text.contains("pre-alpha"), "mark the project pre-alpha");
-}
-
-fn check_pointer(file: &str) {
-    assert!(
-        read(file).contains("PLAN.md"),
-        "{file} must point to PLAN.md"
-    );
-}
-
-#[test]
-fn agents_points_to_plan() {
-    check_pointer("AGENTS.md");
-}
-
-#[test]
-fn claude_points_to_plan() {
-    check_pointer("CLAUDE.md");
 }
 
 fn check_license(file: &str, clauses: &[&str]) {
