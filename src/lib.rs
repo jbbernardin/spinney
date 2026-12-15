@@ -58,10 +58,10 @@
 #![forbid(unsafe_code)]
 
 mod model;
-mod parser;
-pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
 mod naive;
+mod parser;
 
+pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
 pub use naive::Naive;
 
 use std::fmt;
@@ -77,7 +77,12 @@ pub enum Error {
     /// The parser rejected a malformed or unsupported model.
     Model(ParseError),
     /// The input row must match the feature count, including unused columns.
-    RowWidthMismatch { expected: usize, actual: usize },
+    RowWidthMismatch {
+        /// Number of features declared in the model header.
+        expected: usize,
+        /// Number of values in the supplied row.
+        actual: usize,
+    },
 }
 
 impl Error {
@@ -85,6 +90,7 @@ impl Error {
         Self::RowWidthMismatch { expected, actual }
     }
 }
+
 impl From<ParseError> for Error {
     fn from(error: ParseError) -> Self {
         Self::Model(error)
