@@ -18,11 +18,15 @@ binary splits, a constant tree and a 255-leaf tree. Exercise NaN at splits
 of all three missing types, zero at a Zero split, both infinities and exact
 threshold equality.
 
-Verified LightGBM v4.6.0 text-model behaviors covered by this corpus:
-- Single-leaf trees (num_leaves=1) still emit split_feature=, decision_type=,
-  threshold=, left_child=, and right_child= with empty values; leaf_value
-  already holds the boost_from_average init score with shrinkage applied
-  (src/io/tree.cpp, include/LightGBM/tree.h).
+Verified LightGBM v4.6.0 text-model behaviors covered by this corpus (see
+docs/lightgbm-format.md for the full upstream-verified specification):
+- Single-leaf trees (num_leaves=1) still emit split_feature=, split_gain=,
+  threshold=, decision_type=, left_child=, right_child=, and internal_*= with
+  empty values; leaf_weight= is also empty after reload (as in
+  tests/fixtures/single_leaf/model.txt) because Tree::Tree returns early before
+  reading leaf_weight when num_leaves <= 1 && !is_linear. leaf_value already
+  holds the boost_from_average init score with shrinkage applied
+  (src/io/tree.cpp, include/LightGBM/tree.h, python-package/lightgbm/engine.py).
 - Binary sigmoid is inline on the objective line (e.g.
   "objective=binary sigmoid:0.5"), not a separate key
   (src/boosting/gbdt_model_text.cpp, src/objective/binary_objective.hpp).
