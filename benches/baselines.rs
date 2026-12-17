@@ -104,6 +104,7 @@ fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::Naive => "naive",
         Baseline::Flat => "flat",
         Baseline::Scorer => "scorer",
+        Baseline::Ranked => "ranked",
     }
 }
 
@@ -116,6 +117,7 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::Naive => 4,
         Baseline::Flat => 5,
         Baseline::Scorer => 6,
+        Baseline::Ranked => 7,
     }
 }
 
@@ -507,7 +509,8 @@ fn format_report(
             | Baseline::Lleaves
             | Baseline::Naive
             | Baseline::Flat
-            | Baseline::Scorer => {
+            | Baseline::Scorer
+            | Baseline::Ranked => {
                 format!("{:.2e}", row.agreement.max_abs_diff)
             }
         };
@@ -544,7 +547,7 @@ fn format_report(
     }
     let _ = writeln!(
         out,
-        "- Naive, Flat and Scorer must match every LightGBM raw score bit for bit.\n- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
+        "- Naive, Flat, Scorer and Ranked must match every LightGBM raw score bit for bit.\n- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
     );
     if qs_total_cases > 0 {
         let _ = writeln!(
