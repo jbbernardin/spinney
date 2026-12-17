@@ -117,7 +117,7 @@ estimate helps check short timings where timer resolution matters.
 
 The [full report](benches/scorer-results.md) includes reproduction commands,
 adapter versions, compiler flags and all 127 measurements. Run
-`scorer-20261217-125137` used an Apple M3 running Darwin 25.6.0 arm64,
+`scorer-20261217-125137` used an Apple M3 CPU running macOS (Darwin 25.6.0 arm64),
 `rustc 1.100.1` with release optimization level 3 and no extra Rust flags.
 Each entry summarizes 5,000 individual predictions.
 
