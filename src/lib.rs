@@ -1,9 +1,10 @@
 //! Single-row inference for numerical LightGBM text models (`model.txt`).
 //!
-//! Load the model once with `text.parse::<Flat>()` or `text.parse::<Naive>()`.
+//! Load the model once with `text.parse::<Flat>()`, or choose another engine.
 //! [`Flat`] stores adjacent children in aligned pairs. [`Naive`] walks the
-//! original split arrays. Both implement [`Predictor`] and score each row
-//! without heap allocation. To inspect column order, parse a [`Model`] and
+//! original split arrays. [`Scorer`] uses multiword masks to eliminate leaves.
+//! All three implement [`Predictor`] and score rows without heap allocation.
+//! To inspect column order, parse a [`Model`] and
 //! read [`Model::feature_names`].
 //!
 //! [`Predictor::predict_raw`] sums leaf values in tree order. Use

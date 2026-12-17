@@ -115,24 +115,59 @@ Nanoseconds per tree equal the median divided by the tree count.
 Criterion also estimates the median using batches of calls. That separate
 estimate helps check short timings where timer resolution matters.
 
-To reproduce a comparison, follow the [setup and run instructions](benches/README.md#running-benchmarks).
-Record the run ID, CPU, operating system, `rustc` version and compiler flags
-alongside the results.
+The [full report](benches/scorer-results.md) includes reproduction commands,
+adapter versions, compiler flags and all 127 measurements. Run
+`scorer-20261217-125137` used an Apple M3 running Darwin 25.6.0 arm64,
+`rustc 1.100.1` with release optimization level 3 and no extra Rust flags.
+Each entry summarizes 5,000 individual predictions.
 
 ## Results
 
-A comparison including Scorer is pending.
+Three workloads from the same run illustrate small, medium and large
+ensembles. Rows are sorted by median within each workload. The 255-leaf
+workload exceeds the limit of quickscorer-rs.
 
 | Dataset | Trees | Leaves | Features | Engine | Median (ns) | p99 (ns) | ns/tree |
 | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Wisconsin | 100 | 31 | 30 | lleaves | 291.0 | 375.0 | 2.910 |
+| Wisconsin | 100 | 31 | 30 | quickscorer-rs | 625.0 | 1250.0 | 6.250 |
+| Wisconsin | 100 | 31 | 30 | Flat | 833.0 | 1625.0 | 8.330 |
+| Wisconsin | 100 | 31 | 30 | Scorer | 1166.0 | 2958.0 | 11.660 |
+| Wisconsin | 100 | 31 | 30 | bosk | 1500.0 | 6833.0 | 15.000 |
+| Wisconsin | 100 | 31 | 30 | LightGBM C API | 3250.0 | 5875.0 | 32.500 |
+| Wisconsin | 100 | 31 | 30 | Naive | 5166.0 | 18500.0 | 51.660 |
+| Synthetic | 500 | 127 | 30 | lleaves | 13333.0 | 16458.0 | 26.666 |
+| Synthetic | 500 | 127 | 30 | quickscorer-rs | 15666.0 | 19875.0 | 31.332 |
+| Synthetic | 500 | 127 | 30 | Scorer | 19375.0 | 24083.0 | 38.750 |
+| Synthetic | 500 | 127 | 30 | bosk | 35250.0 | 43250.0 | 70.500 |
+| Synthetic | 500 | 127 | 30 | Flat | 35500.0 | 41500.0 | 71.000 |
+| Synthetic | 500 | 127 | 30 | LightGBM C API | 52333.0 | 61708.0 | 104.666 |
+| Synthetic | 500 | 127 | 30 | Naive | 57770.5 | 66750.0 | 115.541 |
+| Synthetic | 2000 | 255 | 200 | lleaves | 237875.0 | 460916.0 | 118.938 |
+| Synthetic | 2000 | 255 | 200 | Scorer | 255542.0 | 376958.0 | 127.771 |
+| Synthetic | 2000 | 255 | 200 | bosk | 299333.0 | 582209.0 | 149.667 |
+| Synthetic | 2000 | 255 | 200 | Flat | 326708.5 | 1010416.0 | 163.354 |
+| Synthetic | 2000 | 255 | 200 | LightGBM C API | 577000.0 | 1806292.0 | 288.500 |
+| Synthetic | 2000 | 255 | 200 | Naive | 734791.5 | 1305750.0 | 367.396 |
 
 ## Discussion
 
-Compare Naive and Flat on the same model to assess the effect of packing
-nodes. Compare Scorer across leaf counts to see how latency changes as
-its masks span more words. Small differences near a timer tick deserve
-caution. These measurements exclude the cost of compiling a model with
-`lleaves` and do not measure batch throughput.
+Flat had a lower median than Naive on all 19 workloads. Scorer had the
+lowest median of the three Spinney engines on 14 workloads, including all
+six synthetic cases with 2,000 trees. Flat led on the other five, including
+the Wisconsin model. For that model Flat took 833 ns per row at the median,
+compared with 1,166 ns for Scorer.
+
+The external comparisons depend on the model. Scorer beat the LightGBM
+C API on 18 of 19 workloads, bosk on 15 and lleaves on three. The
+single-precision quickscorer-rs baseline had a lower individual median than
+Scorer on all 13 eligible workloads. The batched Criterion median reversed
+one of those comparisons. Small differences near the 41 ns timer resolution
+deserve caution.
+
+These results cover warmed predictions on one machine. Measure your own
+model and row distribution, especially if p99 latency, model loading or
+the cost of compiling a model with lleaves matters to your application.
 
 ## License
 
