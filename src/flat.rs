@@ -1,5 +1,5 @@
 use crate::{
-    Child, Error, MissingType, Model, Objective, ParseError, Predictor, Split, Tree,
+    Child, Error, MissingType, Model, Naive, Objective, ParseError, Predictor, Split, Tree,
     ZERO_THRESHOLD as K_ZERO_THRESHOLD,
 };
 use std::collections::VecDeque;
@@ -93,8 +93,13 @@ const _: () = {
 /// A cache-friendly numerical ensemble with compact 16-byte nodes and 32-byte aligned sibling pairs.
 ///
 /// Load a LightGBM text model using [`FromStr`] (`Flat::from_str` or `text.parse::<Flat>()`).
-/// Trees are flattened in breadth-first order at load time so [`Predictor::predict_raw`] and
-/// [`Predictor::predict`] perform no heap allocations.
+/// At load time the top levels of all trees are laid out together in breadth-first order
+/// across the ensemble, and deeper subtrees follow in per-tree breadth-first order. Prediction
+/// advances groups of independent trees together and sums leaf values in tree order, so
+/// [`Predictor::predict_raw`] and [`Predictor::predict`] perform no heap allocations.
+///
+/// Ensembles too large for the compact 31-bit node indices are still accepted: they are
+/// scored by the [`Naive`] traversal instead, with identical results and error contracts.
 ///
 /// # Example
 ///
@@ -138,32 +143,36 @@ pub struct Flat {
     num_features: usize,
     objective: Objective,
     has_zero_check: bool,
+    /// Scalar engine used when the ensemble exceeds the flat node capacity.
+    /// When set, `roots` and `nodes` are empty.
+    fallback: Option<Naive>,
 }
 
 impl Flat {
-    /// Compile a validated in-memory LightGBM [`Model`] into the compact flat layout.
-    fn from_model(model: Model) -> Result<Self, Error> {
-        validate_feature_index(model.feature_names.len() - 1)?;
+    /// Build a predictor that delegates to [`Naive`] for an ensemble the flat layout cannot index.
+    fn with_naive_fallback(text: &str, model: Model) -> Result<Self, Error> {
+        let num_features = model.feature_names.len();
+        let objective = model.objective;
+        // Release the parsed trees before `Naive` parses its own copy.
+        drop(model.trees);
+        let naive = Naive::from_str(text)?;
+        Ok(Self {
+            roots: Box::default(),
+            nodes: Box::default(),
+            num_features,
+            objective,
+            has_zero_check: false,
+            fallback: Some(naive),
+        })
+    }
 
+    /// Compile a validated in-memory LightGBM [`Model`] into the compact flat layout.
+    /// The caller has already checked the feature width with `validate_feature_index`.
+    fn from_model(model: Model) -> Result<Self, Error> {
         let num_trees = model.trees.len();
-        let total_splits: usize = model.trees.iter().map(|t| t.splits.len()).sum();
-        let const_trees = model.trees.iter().filter(|t| t.splits.is_empty()).count();
-        let total_pairs = total_splits
-            .checked_add(const_trees.div_ceil(2))
-            .ok_or_else(|| {
-                ParseError::Unsupported("model exceeds maximum flat node capacity".into())
-            })?;
-        let alloc_len = if total_pairs == 0 {
-            0
-        } else {
-            total_pairs
-                .checked_mul(2)
-                .and_then(|n| n.checked_add(1))
-                .filter(|&n| n <= MAX_NODES)
-                .ok_or_else(|| {
-                    ParseError::Unsupported("model exceeds maximum flat node capacity".into())
-                })?
-        };
+        let alloc_len = required_nodes(&model).ok_or_else(|| {
+            ParseError::Unsupported("model exceeds maximum flat node capacity".into())
+        })?;
 
         let mut roots = Vec::with_capacity(num_trees);
         let mut nodes: Box<[Node]> = vec![Node::EMPTY; alloc_len].into_boxed_slice();
@@ -260,6 +269,7 @@ impl Flat {
             num_features: model.feature_names.len(),
             objective: model.objective,
             has_zero_check,
+            fallback: None,
         })
     }
 
@@ -435,6 +445,10 @@ impl FromStr for Flat {
     /// Rejects malformed or unsupported models at load time.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let model = Model::from_str(text)?;
+        validate_feature_index(model.feature_names.len() - 1)?;
+        if required_nodes(&model).is_none() {
+            return Self::with_naive_fallback(text, model);
+        }
         Self::from_model(model)
     }
 }
@@ -453,6 +467,9 @@ impl Predictor for Flat {
             } else {
                 self.predict_interleaved::<false>(row)
             });
+        }
+        if let Some(naive) = &self.fallback {
+            return naive.predict_raw(row);
         }
         let mut sum = 0.0;
         for &root in &self.roots {
@@ -798,6 +815,27 @@ fn alloc_const_leaf(
     pair_base as u32
 }
 
+/// Number of `Node` slots the flat layout needs for `model`, or `None` when the ensemble
+/// cannot be addressed with 31-bit node indices.
+fn required_nodes(model: &Model) -> Option<usize> {
+    let total_splits: usize = model.trees.iter().map(|t| t.splits.len()).sum();
+    let const_trees = model.trees.iter().filter(|t| t.splits.is_empty()).count();
+    node_slots(total_splits, const_trees)
+}
+
+/// Slot count for `total_splits` sibling pairs plus packed constant roots and one alignment
+/// slot, or `None` when it exceeds `MAX_NODES` or overflows.
+fn node_slots(total_splits: usize, const_trees: usize) -> Option<usize> {
+    let total_pairs = total_splits.checked_add(const_trees.div_ceil(2))?;
+    if total_pairs == 0 {
+        return Some(0);
+    }
+    total_pairs
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= MAX_NODES)
+}
+
 fn validate_feature_index(max_feature_idx: usize) -> Result<(), Error> {
     if max_feature_idx > MAX_FEATURE_IDX {
         return Err(ParseError::Unsupported(format!(
@@ -1030,6 +1068,63 @@ mod tests {
             Err(Error::RowWidthMismatch {
                 expected: 2,
                 actual: 4
+            })
+        ));
+    }
+
+    #[test]
+    fn node_capacity_boundary_is_exact() {
+        assert_eq!(node_slots(0, 0), Some(0));
+        assert_eq!(node_slots(1, 1), Some(5));
+        // 2 * pairs + 1 alignment slot must fit within `MAX_NODES`.
+        let max_pairs = (MAX_NODES - 1) / 2;
+        assert_eq!(node_slots(max_pairs, 0), Some(2 * max_pairs + 1));
+        assert_eq!(node_slots(max_pairs - 1, 2), Some(2 * max_pairs + 1));
+        assert_eq!(node_slots(max_pairs + 1, 0), None);
+        assert_eq!(node_slots(1 << 30, 0), None);
+        assert_eq!(node_slots(usize::MAX, 2), None);
+    }
+
+    #[test]
+    fn naive_fallback_matches_flat_and_keeps_error_contracts() {
+        let text = sample_model(
+            "binary sigmoid:1",
+            concat!(
+                "Tree=0\nnum_leaves=3\nsplit_feature=0 1\nthreshold=0.5 0\ndecision_type=2 4\nleft_child=-1 -2\nright_child=1 -3\nleaf_value=10 -1 3\n\n",
+                "Tree=1\nnum_leaves=1\nleaf_value=0.25\n\n",
+                "Tree=2\nnum_leaves=2\nsplit_feature=1\nthreshold=-0.5\ndecision_type=0\nleft_child=-1\nright_child=-2\nleaf_value=-2 2"
+            ),
+        );
+        let model = Model::from_str(&text).unwrap();
+        let fallback = Flat::with_naive_fallback(&text, model).unwrap();
+        assert!(fallback.roots.is_empty() && fallback.nodes.is_empty());
+        let flat = Flat::from_str(&text).unwrap();
+        assert!(flat.fallback.is_none());
+        let naive = Naive::from_str(&text).unwrap();
+
+        let edge = K_ZERO_THRESHOLD;
+        let rows = [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [1.0, edge],
+            [f64::NAN, f64::NAN],
+            [f64::INFINITY, f64::NEG_INFINITY],
+            [0.5, -0.5],
+        ];
+        for row in rows {
+            let expected = naive.predict_raw(&row).unwrap().to_bits();
+            assert_eq!(fallback.predict_raw(&row).unwrap().to_bits(), expected);
+            assert_eq!(flat.predict_raw(&row).unwrap().to_bits(), expected);
+            assert_eq!(
+                fallback.predict(&row).unwrap().to_bits(),
+                naive.predict(&row).unwrap().to_bits()
+            );
+        }
+        assert!(matches!(
+            fallback.predict_raw(&[0.0]),
+            Err(Error::RowWidthMismatch {
+                expected: 2,
+                actual: 1
             })
         ));
     }
