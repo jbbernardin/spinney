@@ -3,7 +3,10 @@
 //! Load the model once with `text.parse::<Flat>()`, or choose another engine.
 //! [`Flat`] stores adjacent children in aligned pairs. [`Naive`] walks the
 //! original split arrays. [`Scorer`] uses multiword masks to eliminate leaves.
-//! All three implement [`Predictor`] and score rows without heap allocation.
+//! [`Ranked`] compares exact feature ranks across groups of eight trees.
+//! [`Calibrated::new`] uses representative rows to choose between Flat,
+//! Scorer and Ranked at load time. Empty calibration prefers Flat.
+//! All implement [`Predictor`] and score rows without heap allocation.
 //! To inspect column order, parse a [`Model`] and
 //! read [`Model::feature_names`].
 //!
@@ -68,15 +71,19 @@
 
 #![forbid(unsafe_code)]
 
+mod calibrated;
 mod flat;
 mod model;
 mod naive;
 mod parser;
+mod ranked;
 mod scorer;
 
+pub use calibrated::{Calibrated, Engine};
 pub use flat::Flat;
 pub use model::{Child, MissingType, Model, Objective, ParseError, Split, Tree};
 pub use naive::Naive;
+pub use ranked::Ranked;
 pub use scorer::Scorer;
 
 use std::fmt;
