@@ -98,3 +98,40 @@ fn applies_split_masks_inside_the_second_slice() {
         assert_eq!(scorer.predict_raw(&[x]).unwrap(), x);
     }
 }
+
+#[test]
+fn clips_a_left_subtree_mask_across_two_slices() {
+    // The root's left child is a rightward chain of 65,537 leaves.
+    // Going right at the root must also clear bit zero of the second slice.
+    let boundary = 65_536;
+    let mut text = String::from(
+        "tree\nversion=v4\nnum_class=1\nnum_tree_per_iteration=1\nmax_feature_idx=0\n\
+         objective=regression\nfeature_names=x\n\nTree=0\nnum_leaves=65538\nnum_cat=0\n",
+    );
+    array(&mut text, "split_feature", (0..=boundary).map(|_| 0));
+    array(
+        &mut text,
+        "threshold",
+        [boundary].into_iter().chain(0..boundary),
+    );
+    array(&mut text, "decision_type", (0..=boundary).map(|_| 2));
+    array(
+        &mut text,
+        "left_child",
+        [1].into_iter().chain((0..boundary).map(|i| !i)),
+    );
+    array(
+        &mut text,
+        "right_child",
+        [!(boundary + 1)]
+            .into_iter()
+            .chain(2..=boundary)
+            .chain([!boundary]),
+    );
+    array(&mut text, "leaf_value", 0..=boundary + 1);
+    text.push_str("\nend of trees\n");
+    let scorer: Scorer = text.parse().unwrap();
+    for x in [0., 65_535., 65_536., 65_537.] {
+        assert_eq!(scorer.predict_raw(&[x]).unwrap(), x);
+    }
+}
