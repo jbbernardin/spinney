@@ -446,6 +446,8 @@ impl FromStr for Flat {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let model = Model::from_str(text)?;
         validate_feature_index(model.feature_names.len() - 1)?;
+        let total_splits: usize = model.trees.iter().map(|t| t.splits.len()).sum();
+        validate_split_count(total_splits)?;
         if required_nodes(&model).is_none() {
             return Self::with_naive_fallback(text, model);
         }
@@ -836,6 +838,17 @@ fn node_slots(total_splits: usize, const_trees: usize) -> Option<usize> {
         .filter(|&n| n <= MAX_NODES)
 }
 
+/// Preserve the historical load-time limit: ensembles with more than `u32::MAX` total splits
+/// are rejected rather than delegated to the [`Naive`] fallback.
+fn validate_split_count(total_splits: usize) -> Result<(), Error> {
+    if u64::try_from(total_splits).map_or(true, |n| n > u64::from(u32::MAX)) {
+        return Err(
+            ParseError::Unsupported("model exceeds maximum flat node capacity".into()).into(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_feature_index(max_feature_idx: usize) -> Result<(), Error> {
     if max_feature_idx > MAX_FEATURE_IDX {
         return Err(ParseError::Unsupported(format!(
@@ -1083,6 +1096,23 @@ mod tests {
         assert_eq!(node_slots(max_pairs + 1, 0), None);
         assert_eq!(node_slots(1 << 30, 0), None);
         assert_eq!(node_slots(usize::MAX, 2), None);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn split_count_limit_matches_historical_contract() {
+        let limit = u32::MAX as usize;
+        assert!(validate_split_count(0).is_ok());
+        assert!(validate_split_count(limit).is_ok());
+        // The fallback range starts well below the historical limit.
+        assert!(node_slots(limit, 0).is_none());
+        for over in [limit + 1, usize::MAX] {
+            assert!(matches!(
+                validate_split_count(over),
+                Err(Error::Model(ParseError::Unsupported(reason)))
+                    if reason == "model exceeds maximum flat node capacity"
+            ));
+        }
     }
 
     #[test]
