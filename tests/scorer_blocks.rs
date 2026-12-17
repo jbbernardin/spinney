@@ -51,3 +51,50 @@ fn deeply_nested_tree_spans_two_buffers_and_preserves_neighbors() {
         ));
     }
 }
+
+#[test]
+fn resets_each_nonempty_block_before_evaluating_the_next_tree() {
+    let mut text = String::from(
+        "tree\nversion=v4\nnum_class=1\nnum_tree_per_iteration=1\nmax_feature_idx=0\n\
+         objective=regression\nfeature_names=x\n\n",
+    );
+    // The first 1024 two-leaf trees fill a block. At x=1 they clear bit 0.
+    // The last tree needs that bit set again to select its left leaf.
+    for tree in 0..=1024 {
+        let threshold = if tree == 1024 { 1 } else { 0 };
+        writeln!(
+            text,
+            "Tree={tree}\nnum_leaves=2\nnum_cat=0\nsplit_feature=0\n\
+            threshold={threshold}\ndecision_type=2\nleft_child=-1\nright_child=-2\nleaf_value=0 1\n"
+        )
+        .unwrap();
+    }
+    text.push_str("end of trees\n");
+    let scorer: Scorer = text.parse().unwrap();
+    for (x, expected) in [(1., 1024.), (0., 0.), (2., 1025.), (1., 1024.)] {
+        let before = allocations::count();
+        assert_eq!(scorer.predict_raw(&[x]).unwrap(), expected);
+        assert_eq!(allocations::count(), before);
+    }
+}
+
+#[test]
+fn applies_split_masks_inside_the_second_slice() {
+    let depth = 65_600;
+    let mut text = format!(
+        "tree\nversion=v4\nnum_class=1\nnum_tree_per_iteration=1\nmax_feature_idx=0\n\
+         objective=regression\nfeature_names=x\n\nTree=0\nnum_leaves={}\nnum_cat=0\n",
+        depth + 1
+    );
+    array(&mut text, "split_feature", (0..depth).map(|_| 0));
+    array(&mut text, "threshold", 0..depth);
+    array(&mut text, "decision_type", (0..depth).map(|_| 2));
+    array(&mut text, "left_child", (0..depth).map(|i| !i));
+    array(&mut text, "right_child", (1..depth).chain([!depth]));
+    array(&mut text, "leaf_value", 0..=depth);
+    text.push_str("\nend of trees\n");
+    let scorer: Scorer = text.parse().unwrap();
+    for x in [65_535., 65_536., 65_537., 65_599., 65_600.] {
+        assert_eq!(scorer.predict_raw(&[x]).unwrap(), x);
+    }
+}
