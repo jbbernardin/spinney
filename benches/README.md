@@ -1,6 +1,7 @@
 # Baseline Benchmarks
 
-The harness compares Naive, Flat and Scorer with every eligible baseline.
+See the [three-engine comparison](scorer-results.md) for measurements of
+Naive, Flat and Scorer with every eligible baseline.
 All three engines must match LightGBM raw scores bit for bit before timing.
 The [earlier Flat and Naive study](flat-results.md) predates Scorer.
 
