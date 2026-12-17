@@ -360,8 +360,10 @@ impl Predictor for Ranked {
 }
 
 impl Ranked {
-    /// Report whether the rank layout is in use rather than an internal fallback.
-    pub(crate) fn is_compact(&self) -> bool {
-        matches!(self.engine, Engine::Compact(_))
+    /// Calibration already has its own fallbacks. Build only a distinct layout.
+    pub(crate) fn try_compact(model: &Model) -> Option<Self> {
+        Some(Self {
+            engine: Engine::Compact(Compact::try_build(model)?),
+        })
     }
 }

@@ -71,11 +71,6 @@ impl Calibrated {
     /// Returns [`Error::Model`] for malformed or unsupported models and
     /// [`Error::RowWidthMismatch`] for any incorrect width, even outside the sample.
     pub fn new(text: &str, rows: &[&[f64]]) -> Result<Self, Error> {
-        let width = text.parse::<Model>()?.feature_names.len();
-        if let Some(row) = rows.iter().find(|row| row.len() != width) {
-            return Err(Error::row_width(width, row.len()));
-        }
-
         if rows.is_empty() {
             let selected = if let Ok(flat) = text.parse::<Flat>() {
                 Selected::Flat(flat)
@@ -87,6 +82,13 @@ impl Calibrated {
             return Ok(Self { selected });
         }
 
+        let model = text.parse::<Model>()?;
+        let width = model.feature_names.len();
+        if let Some(row) = rows.iter().find(|row| row.len() != width) {
+            return Err(Error::row_width(width, row.len()));
+        }
+        let ranked = Ranked::try_compact(&model);
+        drop(model);
         let mut candidates = Vec::with_capacity(3);
         if let Ok(flat) = text.parse::<Flat>() {
             candidates.push(Selected::Flat(flat));
@@ -94,11 +96,10 @@ impl Calibrated {
         if let Ok(scorer) = text.parse::<Scorer>() {
             candidates.push(Selected::Scorer(scorer));
         }
-        // Ranked loads every valid model, falling back internally when its
-        // rank layout does not apply. Time it only when that layout is used.
-        let ranked = text.parse::<Ranked>()?;
-        if ranked.is_compact() || candidates.is_empty() {
+        if let Some(ranked) = ranked {
             candidates.push(Selected::Ranked(ranked));
+        } else if candidates.is_empty() {
+            candidates.push(Selected::Ranked(text.parse::<Ranked>()?));
         }
 
         let winner = fastest(&candidates, rows);
@@ -154,7 +155,8 @@ fn run(engine: &Selected, rows: &[&[f64]], passes: usize) -> u128 {
     let start = Instant::now();
     for _ in 0..passes {
         for &row in rows {
-            let _ = black_box(engine.predict_raw(black_box(row)));
+            let score = black_box(engine.predict_raw(black_box(row)));
+            debug_assert!(score.is_ok(), "calibration widths were validated");
         }
     }
     start.elapsed().as_nanos()
