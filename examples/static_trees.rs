@@ -19,7 +19,8 @@
 //! route is known compiles to `x <= t` or `!(x > t)`. LightGBM's near-zero
 //! normalization is computed once per feature, and only for features with a
 //! split whose threshold lies in `[-kZeroThreshold, kZeroThreshold)`, the only
-//! range where it can change the outcome.
+//! range where it can change the outcome. Zero-as-missing splits share one
+//! hoisted `|x| > kZeroThreshold` predicate per feature.
 //!
 //! Paths deeper than 32 splits continue in helper functions, so the compiler
 //! never sees deeply nested expressions. Only numbers produced by the
@@ -134,8 +135,17 @@ pub fn predict(row: &[f64]) -> Option<f64> {{
 #[derive(Default)]
 struct Body {
     code: String,
-    /// Feature index to whether the body reads the near-zero normalized value.
-    used: BTreeMap<usize, bool>,
+    /// Feature index to the derived values the body reads for that feature.
+    used: BTreeMap<usize, Uses>,
+}
+
+/// Values derived from one feature, each computed once per function body.
+#[derive(Default, Clone, Copy)]
+struct Uses {
+    /// `v{f}`: the value with `[-Z, Z]` mapped to `0.0`, as `Naive` compares it.
+    normalized: bool,
+    /// `p{f}`: whether the value is neither `NaN` nor near zero.
+    present: bool,
 }
 
 struct Generator<'a> {
@@ -184,11 +194,11 @@ impl Generator<'_> {
             MissingType::Zero => {
                 // NaN and |x| <= kZeroThreshold take the default direction.
                 self.uses_zero = true;
-                body.used.entry(f).or_insert(false);
+                body.used.entry(f).or_default().present = true;
                 return if split.default_left {
-                    format!("!(x{f}.abs() > ZERO && x{f} > {t})")
+                    format!("!(p{f} && x{f} > {t})")
                 } else {
-                    format!("x{f}.abs() > ZERO && x{f} <= {t}")
+                    format!("p{f} && x{f} <= {t}")
                 };
             }
             MissingType::None => 0.0 <= split.threshold,
@@ -198,10 +208,10 @@ impl Generator<'_> {
         let normalize = -ZERO_THRESHOLD <= split.threshold && split.threshold < ZERO_THRESHOLD;
         let var = if normalize {
             self.uses_zero = true;
-            body.used.insert(f, true);
+            body.used.entry(f).or_default().normalized = true;
             'v'
         } else {
-            body.used.entry(f).or_insert(false);
+            body.used.entry(f).or_default();
             'x'
         };
         // `x <= t` is false for NaN and `!(x > t)` is true, otherwise they agree.
@@ -215,9 +225,12 @@ impl Generator<'_> {
     /// Bind each feature the body reads once, before any tree is walked.
     fn prelude(&self, body: &Body) -> String {
         let mut out = String::new();
-        for (&f, &normalized) in &body.used {
+        for (&f, &uses) in &body.used {
             writeln!(out, "    let x{f} = row[{f}];").unwrap();
-            if normalized {
+            if uses.present {
+                writeln!(out, "    let p{f} = x{f}.abs() > ZERO;").unwrap();
+            }
+            if uses.normalized {
                 writeln!(
                     out,
                     "    let v{f} = if x{f}.abs() <= ZERO {{ 0.0 }} else {{ x{f} }};"
