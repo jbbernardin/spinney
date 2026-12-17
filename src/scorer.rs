@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::str::FromStr;
 
 use crate::{
-    Child, Error, MissingType, Model, Objective, ParseError, Predictor, Tree, ZERO_THRESHOLD,
+    Child, Error, MissingType, Model, Objective, ParseError, Predictor, Split, Tree, ZERO_THRESHOLD,
 };
 
 /// Maximum number of 64-bit bitvector words kept on the stack per stage (8 KiB).
@@ -14,6 +14,14 @@ use crate::{
 /// of at most `BLOCK_WORDS` words so there is no hard limit on leaves per tree and no
 /// heap allocation during prediction.
 const BLOCK_WORDS: usize = 1024;
+
+/// Largest tree, in words, for which a block stores one AND per cleared word.
+///
+/// When every tree in a block fits this bound, each split expands to at most
+/// this many word updates, so the expanded tables stay within a small constant
+/// factor of the span form. Blocks holding larger trees and giant tree slices
+/// keep the span form, whose size does not depend on tree width.
+const WORD_UPDATE_MAX_TREE_WORDS: usize = 4;
 
 /// A QuickScorer-style ensemble with no fixed limit on leaves per tree.
 ///
@@ -60,9 +68,51 @@ struct WordSlice {
 #[derive(Debug)]
 struct FeatureTables {
     entries: Box<[FeatureTable]>,
+    /// Sorted per feature. Entry `i` pairs with entry `i` of `masks`.
     thresholds: Box<[f64]>,
-    masks: Box<[MaskEntry]>,
+    masks: SplitMasks,
     merged_masks: Box<[WordMask]>,
+}
+
+/// Masks applied when a numeric comparison eliminates a subtree.
+#[derive(Debug)]
+enum SplitMasks {
+    /// One AND per entry. Used when every tree in the block is narrow.
+    Words(WordUpdates),
+    /// One possibly multiword bit range per entry. Used for wide trees.
+    Spans(Box<[MaskEntry]>),
+}
+
+/// Single-word updates stored as parallel arrays of word indices and masks.
+#[derive(Debug)]
+struct WordUpdates {
+    words: Box<[u16]>,
+    masks: Box<[u64]>,
+}
+
+/// Clear the subtrees selected by a contiguous range of table entries.
+trait ApplyMasks {
+    fn apply_range(&self, bitvec: &mut [u64], range: Range<usize>);
+}
+
+impl ApplyMasks for WordUpdates {
+    #[inline]
+    fn apply_range(&self, bitvec: &mut [u64], range: Range<usize>) {
+        let words = &self.words[range.clone()];
+        let masks = &self.masks[range];
+        for (&word, &mask) in words.iter().zip(masks) {
+            bitvec[usize::from(word)] &= mask;
+        }
+    }
+}
+
+impl ApplyMasks for [MaskEntry] {
+    #[inline]
+    fn apply_range(&self, bitvec: &mut [u64], range: Range<usize>) {
+        for &entry in &self[range] {
+            entry.apply(bitvec);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +120,8 @@ struct FeatureTable {
     feature_idx: u32,
     split_start: u32,
     split_len: u32,
+    /// Count of coalesced thresholds strictly below the model pivot.
+    swapped_len: u32,
     nan_start: u32,
     nan_len: u32,
     zero_start: u32,
@@ -171,6 +223,21 @@ impl MaskEntry {
             bitvec[last] &= last_mask;
         }
     }
+
+    /// Call `f(word, mask)` once per word this entry touches, in word order.
+    /// Produces the same effect as `apply` as a sequence of single-word ANDs.
+    fn for_each_word(self, mut f: impl FnMut(usize, u64)) {
+        let first = self.word_idx as usize;
+        f(first, self.mask);
+        if self.span_and_hi != 0 {
+            let span = (self.span_and_hi & ((1 << 26) - 1)) as usize;
+            let hi = (self.span_and_hi >> 26) + 1;
+            for word in first + 1..first + span {
+                f(word, 0);
+            }
+            f(first + span, (!0u64).checked_shl(hi).unwrap_or(0));
+        }
+    }
 }
 
 /// Pre-merged single-word mask used for static `NaN` and near-zero default branches.
@@ -183,10 +250,10 @@ struct WordMask {
 struct FlattenedSplit {
     feature: usize,
     threshold: f64,
-    nan_right: bool,
-    zero_right: bool,
-    left_start: usize,
-    left_end: usize,
+    clear_nan: bool,
+    clear_zero: bool,
+    first_start: usize,
+    first_end: usize,
 }
 
 struct FlattenedTree {
@@ -198,8 +265,8 @@ struct FlattenedTree {
 struct PendingSplit {
     feature: u32,
     threshold: f64,
-    nan_right: bool,
-    zero_right: bool,
+    clear_nan: bool,
+    clear_zero: bool,
     mask: MaskEntry,
 }
 
@@ -219,6 +286,7 @@ impl Scorer {
 
         let parsed = model.parse::<Model>()?;
         let num_features = parsed.feature_names.len();
+        let pivots = feature_pivots(&parsed);
 
         let mut stages = Vec::new();
         let mut buf_words = 0usize;
@@ -240,7 +308,10 @@ impl Scorer {
             }
             let total_words = *block_words;
             *buf_words = (*buf_words).max(total_words);
-            let features = compile_features(total_words, block_splits)?;
+            let word_updates = block_trees
+                .iter()
+                .all(|tree| usize::from(tree.word_count) <= WORD_UPDATE_MAX_TREE_WORDS);
+            let features = compile_features(total_words, block_splits, &pivots, word_updates)?;
             stages.push(Stage::Block(Block {
                 total_words,
                 features,
@@ -252,7 +323,7 @@ impl Scorer {
         };
 
         for tree in &parsed.trees {
-            let flat = flatten_tree(tree);
+            let flat = flatten_tree(tree, &pivots);
 
             if flat.word_count > max_block_words {
                 flush_block(
@@ -263,7 +334,7 @@ impl Scorer {
                     &mut block_words,
                     &mut block_splits,
                 )?;
-                let giant = build_giant_tree(flat, max_block_words)?;
+                let giant = build_giant_tree(flat, max_block_words, &pivots)?;
                 for slice in &giant.slices {
                     buf_words = buf_words.max(slice.word_count);
                 }
@@ -293,12 +364,12 @@ impl Scorer {
             for split in flat.splits {
                 let feature = checked_u32(split.feature, "split feature index")?;
                 let mask =
-                    MaskEntry::from_bit_range(word_offset, split.left_start, split.left_end)?;
+                    MaskEntry::from_bit_range(word_offset, split.first_start, split.first_end)?;
                 block_splits.push(PendingSplit {
                     feature,
                     threshold: normalize_zero(split.threshold),
-                    nan_right: split.nan_right,
-                    zero_right: split.zero_right,
+                    clear_nan: split.clear_nan,
+                    clear_zero: split.clear_zero,
                     mask,
                 });
             }
@@ -419,10 +490,74 @@ impl Predictor for Scorer {
     }
 }
 
-/// Number leaves from left to right. Each decision to go right eliminates
-/// one contiguous range, its left subtree. The first surviving bit is the
-/// selected leaf. The shared parser has already validated the topology.
-fn flatten_tree(tree: &Tree) -> FlattenedTree {
+/// Compute one median threshold per used feature over all model splits.
+/// Index by feature number, leaving unused columns with an unused pivot.
+fn feature_pivots(model: &Model) -> Vec<f64> {
+    let mut counts = vec![0usize; model.feature_names.len()];
+    for tree in &model.trees {
+        for split in &tree.splits {
+            counts[split.feature] += 1;
+        }
+    }
+
+    let mut by_feature: Vec<Vec<f64>> = counts.into_iter().map(Vec::with_capacity).collect();
+    for tree in &model.trees {
+        for split in &tree.splits {
+            by_feature[split.feature].push(normalize_zero(split.threshold));
+        }
+    }
+
+    by_feature
+        .into_iter()
+        .map(|mut values| {
+            if values.is_empty() {
+                0.0
+            } else {
+                let mid = values.len() / 2;
+                *values.select_nth_unstable_by(mid, f64::total_cmp).1
+            }
+        })
+        .collect()
+}
+
+/// DFS order and decisions that eliminate the first subtree.
+struct OrientedSplit<'a> {
+    first: &'a Child,
+    second: &'a Child,
+    clear_nan: bool,
+    clear_zero: bool,
+}
+
+/// Visit right first only below the pivot. XOR the original rightward
+/// decisions for NaN and dense zero with the swap flag for every missing mode.
+fn orient_split(split: &Split, pivot: f64) -> OrientedSplit<'_> {
+    let swapped = normalize_zero(split.threshold) < pivot;
+    // NaN is compared as zero in None mode. Zero mode routes
+    // both NaN and zero to the default child.
+    let nan_right = match split.missing {
+        MissingType::None => 0.0 > split.threshold,
+        MissingType::Zero | MissingType::NaN => !split.default_left,
+    };
+    let zero_right = match split.missing {
+        MissingType::Zero => !split.default_left,
+        MissingType::None | MissingType::NaN => 0.0 > split.threshold,
+    };
+    let (first, second) = if swapped {
+        (&split.right, &split.left)
+    } else {
+        (&split.left, &split.right)
+    };
+    OrientedSplit {
+        first,
+        second,
+        clear_nan: nan_right ^ swapped,
+        clear_zero: zero_right ^ swapped,
+    }
+}
+
+/// Number leaves in oriented DFS order so the first subtree occupies
+/// one contiguous range. The first surviving bit selects the leaf.
+fn flatten_tree(tree: &Tree, pivots: &[f64]) -> FlattenedTree {
     if tree.splits.is_empty() {
         return FlattenedTree {
             word_count: 0,
@@ -433,7 +568,11 @@ fn flatten_tree(tree: &Tree) -> FlattenedTree {
 
     enum Visit<'a> {
         Enter(&'a Child),
-        AfterLeft { node: usize, left_start: usize },
+        AfterFirst {
+            node: usize,
+            first_start: usize,
+            order: OrientedSplit<'a>,
+        },
     }
 
     let mut ordered_leaves = Vec::with_capacity(tree.leaf_values.len());
@@ -443,33 +582,31 @@ fn flatten_tree(tree: &Tree) -> FlattenedTree {
         match frame {
             Visit::Enter(Child::Leaf(index)) => ordered_leaves.push(tree.leaf_values[*index]),
             Visit::Enter(Child::Split(node)) => {
-                stack.push(Visit::AfterLeft {
+                let split = &tree.splits[*node];
+                let order = orient_split(split, pivots[split.feature]);
+                let first = order.first;
+                stack.push(Visit::AfterFirst {
                     node: *node,
-                    left_start: ordered_leaves.len(),
+                    first_start: ordered_leaves.len(),
+                    order,
                 });
-                stack.push(Visit::Enter(&tree.splits[*node].left));
+                stack.push(Visit::Enter(first));
             }
-            Visit::AfterLeft { node, left_start } => {
+            Visit::AfterFirst {
+                node,
+                first_start,
+                order,
+            } => {
                 let split = &tree.splits[node];
-                // NaN is compared as zero in None mode. Zero mode routes
-                // both NaN and zero to the default child.
-                let nan_right = match split.missing {
-                    MissingType::None => 0.0 > split.threshold,
-                    MissingType::Zero | MissingType::NaN => !split.default_left,
-                };
-                let zero_right = match split.missing {
-                    MissingType::Zero => !split.default_left,
-                    MissingType::None | MissingType::NaN => 0.0 > split.threshold,
-                };
                 splits.push(FlattenedSplit {
                     feature: split.feature,
                     threshold: split.threshold,
-                    nan_right,
-                    zero_right,
-                    left_start,
-                    left_end: ordered_leaves.len(),
+                    clear_nan: order.clear_nan,
+                    clear_zero: order.clear_zero,
+                    first_start,
+                    first_end: ordered_leaves.len(),
                 });
-                stack.push(Visit::Enter(&split.right));
+                stack.push(Visit::Enter(order.second));
             }
         }
     }
@@ -480,7 +617,11 @@ fn flatten_tree(tree: &Tree) -> FlattenedTree {
     }
 }
 
-fn build_giant_tree(flat: FlattenedTree, max_block_words: usize) -> Result<GiantTree, Error> {
+fn build_giant_tree(
+    flat: FlattenedTree,
+    max_block_words: usize,
+    pivots: &[f64],
+) -> Result<GiantTree, Error> {
     let mut slices = Vec::new();
     let mut pending: Vec<PendingSplit> = Vec::new();
 
@@ -492,8 +633,8 @@ fn build_giant_tree(flat: FlattenedTree, max_block_words: usize) -> Result<Giant
         let bit_end = end_word * 64;
 
         for split in &flat.splits {
-            let clamped_start = split.left_start.max(bit_start);
-            let clamped_end = split.left_end.min(bit_end);
+            let clamped_start = split.first_start.max(bit_start);
+            let clamped_end = split.first_end.min(bit_end);
             if clamped_start < clamped_end {
                 let feature = checked_u32(split.feature, "split feature index")?;
                 let mask = MaskEntry::from_bit_range(
@@ -504,14 +645,14 @@ fn build_giant_tree(flat: FlattenedTree, max_block_words: usize) -> Result<Giant
                 pending.push(PendingSplit {
                     feature,
                     threshold: normalize_zero(split.threshold),
-                    nan_right: split.nan_right,
-                    zero_right: split.zero_right,
+                    clear_nan: split.clear_nan,
+                    clear_zero: split.clear_zero,
                     mask,
                 });
             }
         }
 
-        let features = compile_features(word_count, &mut pending)?;
+        let features = compile_features(word_count, &mut pending, pivots, false)?;
         slices.push(WordSlice {
             word_count,
             bit_offset: bit_start,
@@ -529,17 +670,21 @@ fn build_giant_tree(flat: FlattenedTree, max_block_words: usize) -> Result<Giant
 fn compile_features(
     total_words: usize,
     pending: &mut Vec<PendingSplit>,
+    pivots: &[f64],
+    word_updates: bool,
 ) -> Result<FeatureTables, Error> {
     let mut entries = Vec::new();
     let mut thresholds = Vec::new();
-    let mut masks = Vec::new();
+    let mut spans = Vec::new();
+    let mut words = Vec::new();
+    let mut word_masks = Vec::new();
     let mut merged_masks = Vec::new();
 
     if pending.is_empty() {
         return Ok(FeatureTables {
             entries: entries.into_boxed_slice(),
             thresholds: thresholds.into_boxed_slice(),
-            masks: masks.into_boxed_slice(),
+            masks: SplitMasks::Spans(spans.into_boxed_slice()),
             merged_masks: merged_masks.into_boxed_slice(),
         });
     }
@@ -565,7 +710,11 @@ fn compile_features(
         }
 
         let group = &pending[i..j];
-        let (split_start, split_len) = push_sorted_splits(group, &mut thresholds, &mut masks)?;
+        let (split_start, split_len) = if word_updates {
+            push_word_updates(group, &mut thresholds, &mut words, &mut word_masks)?
+        } else {
+            push_sorted_splits(group, &mut thresholds, &mut spans)?
+        };
 
         nan_entries.clear();
         zero_entries.clear();
@@ -574,10 +723,10 @@ fn compile_features(
         // values with |x| <= kZeroThreshold so every near-zero input reaches
         // Tree::NumericalDecision as 0.0 for all missing-value modes.
         for split in group {
-            if split.nan_right {
+            if split.clear_nan {
                 nan_entries.push(split.mask);
             }
-            if split.zero_right {
+            if split.clear_zero {
                 zero_entries.push(split.mask);
             }
         }
@@ -591,6 +740,10 @@ fn compile_features(
             feature_idx,
             split_start,
             split_len,
+            swapped_len: swapped_prefix(
+                &thresholds[split_start as usize..],
+                pivots[feature_idx as usize],
+            ),
             nan_start,
             nan_len,
             zero_start,
@@ -602,12 +755,76 @@ fn compile_features(
 
     pending.clear();
 
+    let masks = if word_updates {
+        SplitMasks::Words(WordUpdates {
+            words: words.into_boxed_slice(),
+            masks: word_masks.into_boxed_slice(),
+        })
+    } else {
+        SplitMasks::Spans(spans.into_boxed_slice())
+    };
     Ok(FeatureTables {
         entries: entries.into_boxed_slice(),
         thresholds: thresholds.into_boxed_slice(),
-        masks: masks.into_boxed_slice(),
+        masks,
         merged_masks: merged_masks.into_boxed_slice(),
     })
+}
+
+/// Expand each split of one feature into single-word updates, then merge
+/// updates that share a threshold and a word. The input is sorted by
+/// threshold, so the output stays sorted and each threshold may repeat once
+/// per distinct word it touches.
+fn push_word_updates(
+    splits: &[PendingSplit],
+    thresholds: &mut Vec<f64>,
+    words: &mut Vec<u16>,
+    masks: &mut Vec<u64>,
+) -> Result<(u32, u32), Error> {
+    let start = thresholds.len();
+    let start_u32 = checked_u32(start, "threshold table offset")?;
+
+    let mut run = Vec::new();
+    let mut i = 0;
+    while i < splits.len() {
+        let threshold = splits[i].threshold;
+        let mut j = i + 1;
+        while j < splits.len() && splits[j].threshold == threshold {
+            j += 1;
+        }
+
+        // Spans in one run can overlap in any order, so sort their words.
+        run.clear();
+        for split in &splits[i..j] {
+            split
+                .mask
+                .for_each_word(|word, mask| run.push((word, mask)));
+        }
+        run.sort_unstable_by_key(|&(word, _)| word);
+        for &(word, mask) in &run {
+            let word = checked_u16(word, "mask word index")?;
+            // Earlier runs have other thresholds, so only this run can match.
+            let last = thresholds.len().wrapping_sub(1);
+            if thresholds.len() > start && thresholds[last] == threshold && words[last] == word {
+                masks[last] &= mask;
+                continue;
+            }
+            thresholds.push(threshold);
+            words.push(word);
+            masks.push(mask);
+        }
+        i = j;
+    }
+
+    let len = checked_u32(thresholds.len() - start, "threshold table length")?;
+    Ok((start_u32, len))
+}
+
+/// Locate the first threshold at or above the pivot after coalescing.
+/// The swapped prefix may be empty or cover the entire block or slice.
+fn swapped_prefix(thresholds: &[f64], pivot: f64) -> u32 {
+    u32::try_from(thresholds.partition_point(|&t| t < pivot))
+        .expect("threshold table length already validated against u32::MAX")
 }
 
 fn push_sorted_splits(
@@ -693,15 +910,31 @@ fn checked_u32(value: usize, what: &str) -> Result<u32, Error> {
 
 #[inline]
 fn eval_features(bitvec: &mut [u64], row: &[f64], tables: &FeatureTables) {
+    match &tables.masks {
+        SplitMasks::Words(updates) => eval_features_with(bitvec, row, tables, updates),
+        SplitMasks::Spans(spans) => eval_features_with(bitvec, row, tables, &**spans),
+    }
+}
+
+#[inline]
+fn eval_features_with<M: ApplyMasks + ?Sized>(
+    bitvec: &mut [u64],
+    row: &[f64],
+    tables: &FeatureTables,
+    masks: &M,
+) {
     for feat in &tables.entries {
         let x = row[feat.feature_idx as usize];
         if x.abs() > ZERO_THRESHOLD {
             let range = feat.split_range();
-            apply_thresholds(
-                bitvec,
+            let cleared = cleared_range(
                 &tables.thresholds[range.clone()],
-                &tables.masks[range],
+                feat.swapped_len as usize,
                 x,
+            );
+            masks.apply_range(
+                bitvec,
+                range.start + cleared.start..range.start + cleared.end,
             );
         } else if x.is_nan() {
             apply_word_masks(bitvec, &tables.merged_masks[feat.nan_range()]);
@@ -718,9 +951,46 @@ fn apply_word_masks(bitvec: &mut [u64], masks: &[WordMask]) {
     }
 }
 
-/// Apply the numeric split masks for one nonzero, non-NaN feature value.
-/// Equality must select the original left child regardless of pivot orientation.
+/// Return the entries to apply for one nonzero, non-NaN feature value.
+///
+/// Thresholds below the model pivot (`..swapped_len`) belong to swapped
+/// splits whose first subtree is the original right child, cleared when
+/// `x <= threshold`. The rest belong to ordinary splits whose first subtree
+/// is the original left child, cleared when `x > threshold`. Equality
+/// therefore always selects the original left child. Both parts are sorted,
+/// and at most one of them is active for any `x`.
 #[inline]
-fn apply_thresholds(_bitvec: &mut [u64], _thresholds: &[f64], _masks: &[MaskEntry], _x: f64) {
-    unimplemented!("fused numeric threshold evaluation")
+fn cleared_range(thresholds: &[f64], swapped_len: usize, x: f64) -> Range<usize> {
+    if swapped_len > 0 && x <= thresholds[swapped_len - 1] {
+        let swapped = &thresholds[..swapped_len];
+        let start = if x <= swapped[0] {
+            0
+        } else if swapped_len <= 16 {
+            let mut i = swapped_len - 1;
+            while i > 0 && x <= swapped[i - 1] {
+                i -= 1;
+            }
+            i
+        } else {
+            swapped.partition_point(|&t| t < x)
+        };
+        return start..swapped_len;
+    }
+
+    let normal = &thresholds[swapped_len..];
+    if normal.is_empty() || x <= normal[0] {
+        return swapped_len..swapped_len;
+    }
+    let count = if x > normal[normal.len() - 1] {
+        normal.len()
+    } else if normal.len() <= 16 {
+        let mut i = 1;
+        while i < normal.len() && normal[i] < x {
+            i += 1;
+        }
+        i
+    } else {
+        normal.partition_point(|&t| t < x)
+    };
+    swapped_len..swapped_len + count
 }
