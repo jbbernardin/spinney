@@ -213,3 +213,45 @@ fn deep_chain_compiles_or_reports_depth_limit() {
         }
     }
 }
+
+/// Zero-as-missing splits past the inline depth must still bind `x{f}`.
+#[test]
+fn deep_zero_as_missing_chain_compiles() {
+    let n: i32 = 40;
+    let join = |v: Vec<String>| v.join(" ");
+    let text = model(
+        "regression",
+        &[tree(
+            &join((0..n).map(|_| "0".into()).collect()),
+            &join((0..n).map(|i| (i - 20).to_string()).collect()),
+            &join(
+                (0..n)
+                    .map(|i| if i % 2 == 0 { "6" } else { "4" }.into())
+                    .collect(),
+            ),
+            &join((1..=n).map(|i| format!("-{i}")).collect()),
+            &join(
+                (1..n)
+                    .map(|i| i.to_string())
+                    .chain([format!("-{}", n + 1)])
+                    .collect(),
+            ),
+            &join((0..=n).map(|i| i.to_string()).collect()),
+        )],
+    );
+    let rows: Vec<Vec<f64>> = [
+        f64::NAN,
+        -0.0,
+        1e-36,
+        11.5,
+        12.0,
+        13.0,
+        18.5,
+        25.0,
+        f64::INFINITY,
+    ]
+    .map(|x| vec![x, 0.0])
+    .into();
+    let reference = text.parse::<spinney::Naive>().unwrap();
+    check(generate(&text).unwrap(), &reference, &rows);
+}
