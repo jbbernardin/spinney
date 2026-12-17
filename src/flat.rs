@@ -155,6 +155,13 @@ impl Flat {
         })
     }
 
+    /// Score a width-checked row by advancing independent trees together.
+    /// Preserve leaf values on early exits and sum in file order, including the tail.
+    /// With `CHECK_ZERO` false, no split in the ensemble needs a near-zero check.
+    fn predict_interleaved<const CHECK_ZERO: bool>(&self, _row: &[f64]) -> f64 {
+        unimplemented!("interleaved Flat traversal")
+    }
+
     // Dispatch once per tree so the common path omits the near-zero check.
     #[inline]
     fn traverse<const CHECK_ZERO: bool>(&self, mut node: Node, row: &[f64]) -> f64 {
@@ -192,6 +199,13 @@ impl Predictor for Flat {
     fn predict_raw(&self, row: &[f64]) -> Result<f64, Error> {
         if row.len() != self.num_features {
             return Err(Error::row_width(self.num_features, row.len()));
+        }
+        if self.roots.len() >= 8 {
+            return Ok(if self.has_zero_check {
+                self.predict_interleaved::<true>(row)
+            } else {
+                self.predict_interleaved::<false>(row)
+            });
         }
         let mut sum = 0.0;
         for &root in &self.roots {
