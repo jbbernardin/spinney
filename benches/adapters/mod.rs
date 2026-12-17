@@ -350,6 +350,44 @@ fn validate_rows(rows: &[Vec<f64>], expected_features: usize) -> Result<(), Prep
     Ok(())
 }
 
+struct SpinneyAdapter<P> {
+    model: P,
+    rows: Vec<Vec<f64>>,
+}
+
+impl<P: spinney::Predictor> Predictor for SpinneyAdapter<P> {
+    fn predict_row(&mut self, row_index: usize) -> f64 {
+        self.model
+            .predict_raw(&self.rows[row_index])
+            .expect("validated row width")
+    }
+}
+
+fn prepare_spinney<P>(
+    baseline: Baseline,
+    text: &str,
+    rows: &[Vec<f64>],
+) -> Result<PreparedBaseline, PrepareError>
+where
+    P: spinney::Predictor + std::str::FromStr<Err = spinney::Error> + 'static,
+{
+    let model = text
+        .parse::<P>()
+        .map_err(|e| PrepareError::Failed(e.to_string()))?;
+    Ok(PreparedBaseline {
+        predictor: Box::new(SpinneyAdapter {
+            model,
+            rows: rows.to_vec(),
+        }),
+        detail: BaselineDetail {
+            baseline,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            library_path: None,
+            settings: "predict_raw, f64".into(),
+        },
+    })
+}
+
 /// Prepare one baseline adapter outside the timed prediction loop.
 pub fn prepare_baseline(
     baseline: Baseline,
@@ -362,6 +400,8 @@ pub fn prepare_baseline(
     let validated = validate_model_file(model_path, features)?;
 
     match baseline {
+        Baseline::Naive => prepare_spinney::<spinney::Naive>(baseline, &validated.content, rows),
+        Baseline::Flat => prepare_spinney::<spinney::Flat>(baseline, &validated.content, rows),
         Baseline::LightGbmCApi => prepare_lightgbm(model_path, rows, features),
         Baseline::Bosk => prepare_bosk(model_path, &validated, rows, features),
         Baseline::Lleaves => prepare_lleaves(model_path, &validated.content, rows, features),
@@ -404,6 +444,13 @@ pub fn verify_baseline_agreement(
             ));
         }
 
+        if matches!(baseline, Baseline::Naive | Baseline::Flat)
+            && reference.to_bits() != candidate.to_bits()
+        {
+            return Err(format!(
+                "{baseline:?} raw score mismatch on row {row_idx}: expected {reference}, got {candidate}"
+            ));
+        }
         let abs_diff = (candidate - reference).abs();
         let denom = reference.abs().max(1.0);
 

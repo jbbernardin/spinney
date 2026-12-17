@@ -9,6 +9,8 @@ pub enum Baseline {
     Bosk,
     Lleaves,
     QuickScorerRs,
+    Naive,
+    Flat,
 }
 
 /// Select all applicable predictors using the adapter's inclusive leaf limit.
@@ -78,7 +80,15 @@ pub fn report<'a>(
     validate_run(&run)?;
     validate_case(&case)?;
 
-    let eligible = baselines(case.leaves, quickscorer_limit);
+    let mut eligible = baselines(case.leaves, quickscorer_limit);
+    // Keep external-only studies valid. Engine comparisons require both
+    // Spinney engines alongside the full applicable set of external baselines.
+    if measurements
+        .iter()
+        .any(|m| matches!(m.baseline, Baseline::Flat | Baseline::Naive))
+    {
+        eligible.extend([Baseline::Naive, Baseline::Flat]);
+    }
     let mut seen: HashMap<Baseline, &'a [u64]> = HashMap::with_capacity(eligible.len());
 
     for measurement in measurements {
