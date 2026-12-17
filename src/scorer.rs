@@ -718,23 +718,9 @@ fn apply_word_masks(bitvec: &mut [u64], masks: &[WordMask]) {
     }
 }
 
+/// Apply the numeric split masks for one nonzero, non-NaN feature value.
+/// Equality must select the original left child regardless of pivot orientation.
 #[inline]
-fn apply_thresholds(bitvec: &mut [u64], thresholds: &[f64], masks: &[MaskEntry], x: f64) {
-    if x <= thresholds[0] {
-        return;
-    }
-    let count = if x > thresholds[thresholds.len() - 1] {
-        thresholds.len()
-    } else if thresholds.len() <= 16 {
-        let mut i = 1;
-        while i < thresholds.len() && thresholds[i] < x {
-            i += 1;
-        }
-        i
-    } else {
-        thresholds.partition_point(|&t| t < x)
-    };
-    for &entry in &masks[..count] {
-        entry.apply(bitvec);
-    }
+fn apply_thresholds(_bitvec: &mut [u64], _thresholds: &[f64], _masks: &[MaskEntry], _x: f64) {
+    unimplemented!("fused numeric threshold evaluation")
 }
