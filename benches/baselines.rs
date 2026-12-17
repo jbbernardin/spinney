@@ -103,6 +103,7 @@ fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::QuickScorerRs => "quickscorer_rs",
         Baseline::Naive => "naive",
         Baseline::Flat => "flat",
+        Baseline::Scorer => "scorer",
     }
 }
 
@@ -114,6 +115,7 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::QuickScorerRs => 3,
         Baseline::Naive => 4,
         Baseline::Flat => 5,
+        Baseline::Scorer => 6,
     }
 }
 
@@ -501,7 +503,11 @@ fn format_report(
                     row.agreement.rows_checked
                 )
             }
-            Baseline::Bosk | Baseline::Lleaves | Baseline::Naive | Baseline::Flat => {
+            Baseline::Bosk
+            | Baseline::Lleaves
+            | Baseline::Naive
+            | Baseline::Flat
+            | Baseline::Scorer => {
                 format!("{:.2e}", row.agreement.max_abs_diff)
             }
         };
@@ -538,7 +544,7 @@ fn format_report(
     }
     let _ = writeln!(
         out,
-        "- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
+        "- Naive, Flat and Scorer must match every LightGBM raw score bit for bit.\n- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
     );
     if qs_total_cases > 0 {
         let _ = writeln!(
@@ -576,7 +582,7 @@ fn benchmark_baselines(criterion: &mut Criterion) {
 
     for loaded in &cases {
         let mut eligible = support::baselines(loaded.leaves, QUICKSCORER_LEAF_LIMIT);
-        eligible.extend([Baseline::Naive, Baseline::Flat]);
+        eligible.extend(support::ENGINES);
         let mut prepared: Vec<(Baseline, Box<dyn Predictor>)> = Vec::with_capacity(eligible.len());
         let mut prep_errors: Vec<String> = Vec::new();
 

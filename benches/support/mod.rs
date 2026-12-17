@@ -11,7 +11,11 @@ pub enum Baseline {
     QuickScorerRs,
     Naive,
     Flat,
+    Scorer,
 }
+
+/// Engines that must be compared together on a shared set of inputs.
+pub const ENGINES: [Baseline; 3] = [Baseline::Naive, Baseline::Flat, Baseline::Scorer];
 
 /// Select all applicable predictors using the adapter's inclusive leaf limit.
 pub fn baselines(leaves: usize, quickscorer_limit: usize) -> Vec<Baseline> {
@@ -81,13 +85,10 @@ pub fn report<'a>(
     validate_case(&case)?;
 
     let mut eligible = baselines(case.leaves, quickscorer_limit);
-    // Keep external-only studies valid. Engine comparisons require both
+    // Keep external-only studies valid. Engine comparisons require all
     // Spinney engines alongside the full applicable set of external baselines.
-    if measurements
-        .iter()
-        .any(|m| matches!(m.baseline, Baseline::Flat | Baseline::Naive))
-    {
-        eligible.extend([Baseline::Naive, Baseline::Flat]);
+    if measurements.iter().any(|m| ENGINES.contains(&m.baseline)) {
+        eligible.extend(ENGINES);
     }
     let mut seen: HashMap<Baseline, &'a [u64]> = HashMap::with_capacity(eligible.len());
 

@@ -1,8 +1,8 @@
 # Baseline Benchmarks
 
-See [Flat and Naive results](flat-results.md) for the comparison with both
-Spinney engines. The current harness includes both engines and requires
-bit-exact agreement with LightGBM before timing them.
+The harness compares Naive, Flat and Scorer with every eligible baseline.
+All three engines must match LightGBM raw scores bit for bit before timing.
+The [earlier Flat and Naive study](flat-results.md) predates Scorer.
 
 Single-row inference latency study for `spinney` baselines (`lightgbm_c_api`,
 `bosk`, `lleaves`, and `quickscorer_rs` where `leaves <= 128`).
