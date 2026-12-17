@@ -7,8 +7,8 @@ had lower medians on 12 of 13 eligible workloads. Both scored 2,750 ns on
 the synthetic case with 100 trees, 31 leaves and 200 features.
 
 These counts use the individually timed median. The batched Criterion
-median yields 14 wins against Flat, 17 against LightGBM and one against
-quickscorer-rs. The results describe one warmed run. The library choice
+median yields 14 wins against Flat, 17 against LightGBM, 15 against bosk,
+four against lleaves and one against quickscorer-rs. The results describe one warmed run. The library choice
 for a specific workload also depends on precision, model size and load time.
 
 ## Reproduction
