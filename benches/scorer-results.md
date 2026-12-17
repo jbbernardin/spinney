@@ -3,7 +3,8 @@
 On the Apple M3, Scorer recorded a lower median latency than Flat on
 14 of 19 workloads and a lower median than the LightGBM C API on 18 of 19.
 It beat bosk on 15 and lleaves on three. The f32 quickscorer-rs implementation
-had lower medians than Scorer on all 13 workloads within its leaf limit.
+had lower medians on 12 of 13 eligible workloads. Both scored 2,750 ns on
+the synthetic case with 100 trees, 31 leaves and 200 features.
 
 These counts use the individually timed median. The batched Criterion
 median yields 14 wins against Flat, 17 against LightGBM and one against
