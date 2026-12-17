@@ -23,7 +23,9 @@
 //! hoisted `|x| > kZeroThreshold` predicate per feature.
 //!
 //! Paths deeper than 32 splits continue in helper functions, so the compiler
-//! never sees deeply nested expressions. Only numbers produced by the
+//! never sees deeply nested expressions. `predict_raw` computes every derived
+//! feature value once and passes the ones helpers read in a `Features` struct,
+//! so no normalization repeats within a prediction. Only numbers produced by the
 //! generator are emitted, never feature names or other model text.
 //!
 //! # Limitations
@@ -72,26 +74,63 @@ pub fn generate(text: &str) -> Result<String, String> {
         body.code.push_str(";\n");
     }
     body.code.push_str("    Some(sum)\n");
-    let entry = if body.used.is_empty() {
+
+    // Helpers continue subtrees that were cut off at the depth limit.
+    let mut helper_bodies = Vec::new();
+    while let Some((tree, node)) = generator.pending.pop() {
+        let mut helper = Body::default();
+        helper.code.push_str("    ");
+        generator.subtree(&mut helper, tree, &Child::Split(node), 0, 1);
+        helper.code.push('\n');
+        helper_bodies.push((helper_name(tree, node), helper));
+    }
+
+    // Helpers read derived values computed once in `predict_raw`, passed in
+    // a `Features` struct, so normalization never repeats within a prediction.
+    let mut shared: BTreeMap<usize, Uses> = BTreeMap::new();
+    for (_, helper) in &helper_bodies {
+        for (&f, &uses) in &helper.used {
+            shared.entry(f).or_default().merge(uses);
+        }
+    }
+    let mut computed = body.used.clone();
+    for (&f, &uses) in &shared {
+        computed.entry(f).or_default().merge(uses);
+    }
+
+    let mut entry = if computed.is_empty() {
         format!("    if row.len() != {width} {{\n        return None;\n    }}\n")
     } else {
         format!("    let row = <&[f64; {width}]>::try_from(row).ok()?;\n")
     };
-    let entry = entry + &generator.prelude(&body) + &body.code;
+    entry += &prelude(&computed);
+    let mut features = String::new();
+    if !helper_bodies.is_empty() {
+        let fields = names(&shared);
+        writeln!(
+            entry,
+            "    let features = &Features {{ {} }};",
+            fields.join(", ")
+        )
+        .unwrap();
+        features.push_str(
+            "\n/// Feature values shared with the helper functions.\nstruct Features {\n",
+        );
+        for name in &fields {
+            let ty = if name.starts_with('p') { "bool" } else { "f64" };
+            writeln!(features, "    {name}: {ty},").unwrap();
+        }
+        features.push_str("}\n");
+    }
+    entry += &body.code;
 
-    // Helpers continue subtrees that were cut off at the depth limit.
     let mut helpers = String::new();
-    while let Some((tree, node)) = generator.pending.pop() {
-        let mut body = Body::default();
-        body.code.push_str("    ");
-        generator.subtree(&mut body, tree, &Child::Split(node), 0, 1);
-        body.code.push('\n');
+    for (name, helper) in &helper_bodies {
         write!(
             helpers,
-            "\nfn {}(row: &[f64; {width}]) -> f64 {{\n{}{}}}\n",
-            helper_name(tree, node),
-            generator.prelude(&body),
-            body.code
+            "\nfn {name}(features: &Features) -> f64 {{\n    let Features {{ {}, .. }} = *features;\n{}}}\n",
+            names(&helper.used).join(", "),
+            helper.code
         )
         .unwrap();
     }
@@ -117,7 +156,7 @@ pub fn generate(text: &str) -> Result<String, String> {
 //!
 //! Features: {width}. Trees: {trees}.
 #![allow(clippy::collapsible_else_if, clippy::neg_cmp_op_on_partial_ord)]
-{zero}
+{zero}{features}
 /// Sums tree outputs in model order, or returns `None` for a row of the wrong width.
 pub fn predict_raw(row: &[f64]) -> Option<f64> {{
 {entry}}}
@@ -146,6 +185,16 @@ struct Uses {
     normalized: bool,
     /// `p{f}`: whether the value is neither `NaN` nor near zero.
     present: bool,
+    /// `x{f}`: the raw value.
+    raw: bool,
+}
+
+impl Uses {
+    fn merge(&mut self, other: Uses) {
+        self.normalized |= other.normalized;
+        self.present |= other.present;
+        self.raw |= other.raw;
+    }
 }
 
 struct Generator<'a> {
@@ -171,7 +220,7 @@ impl Generator<'_> {
             Child::Leaf(leaf) => body.code.push_str(&literal(nodes.leaf_values[leaf])),
             Child::Split(node) if depth == MAX_INLINE_DEPTH => {
                 self.pending.push((tree, node));
-                write!(body.code, "{}(row)", helper_name(tree, node)).unwrap();
+                write!(body.code, "{}(features)", helper_name(tree, node)).unwrap();
             }
             Child::Split(node) => {
                 let split = &nodes.splits[node];
@@ -211,7 +260,7 @@ impl Generator<'_> {
             body.used.entry(f).or_default().normalized = true;
             'v'
         } else {
-            body.used.entry(f).or_default();
+            body.used.entry(f).or_default().raw = true;
             'x'
         };
         // `x <= t` is false for NaN and `!(x > t)` is true, otherwise they agree.
@@ -221,25 +270,42 @@ impl Generator<'_> {
             format!("{var}{f} <= {t}")
         }
     }
+}
 
-    /// Bind each feature the body reads once, before any tree is walked.
-    fn prelude(&self, body: &Body) -> String {
-        let mut out = String::new();
-        for (&f, &uses) in &body.used {
-            writeln!(out, "    let x{f} = row[{f}];").unwrap();
-            if uses.present {
-                writeln!(out, "    let p{f} = x{f}.abs() > ZERO;").unwrap();
-            }
-            if uses.normalized {
-                writeln!(
-                    out,
-                    "    let v{f} = if x{f}.abs() <= ZERO {{ 0.0 }} else {{ x{f} }};"
-                )
-                .unwrap();
-            }
+/// Bind each derived feature value once, before any tree is walked.
+fn prelude(used: &BTreeMap<usize, Uses>) -> String {
+    let mut out = String::new();
+    for (&f, &uses) in used {
+        writeln!(out, "    let x{f} = row[{f}];").unwrap();
+        if uses.present {
+            writeln!(out, "    let p{f} = x{f}.abs() > ZERO;").unwrap();
         }
-        out
+        if uses.normalized {
+            writeln!(
+                out,
+                "    let v{f} = if x{f}.abs() <= ZERO {{ 0.0 }} else {{ x{f} }};"
+            )
+            .unwrap();
+        }
     }
+    out
+}
+
+/// The local names a body reads: `x{f}` for raw values plus `p{f}` and `v{f}`.
+fn names(used: &BTreeMap<usize, Uses>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (&f, &uses) in used {
+        if uses.raw {
+            out.push(format!("x{f}"));
+        }
+        if uses.present {
+            out.push(format!("p{f}"));
+        }
+        if uses.normalized {
+            out.push(format!("v{f}"));
+        }
+    }
+    out
 }
 
 fn helper_name(tree: usize, node: usize) -> String {
