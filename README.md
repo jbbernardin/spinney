@@ -153,8 +153,8 @@ workload exceeds the limit of quickscorer-rs.
 ## Discussion
 
 Using individually timed predictions, Flat had a lower median than Naive
-on all 19 workloads. Scorer had the
-lowest median of the three Spinney engines on 14 workloads, including all
+on all 19 workloads. Scorer had the lowest median of the three Spinney
+engines on 14 workloads, including all
 six synthetic cases with 2,000 trees. Flat led on the other five, including
 the Wisconsin model. For that model Flat took 833 ns per row at the median,
 compared with 1,166 ns for Scorer.
@@ -163,8 +163,9 @@ The external comparisons depend on the model. Scorer beat the LightGBM
 C API on 18 of 19 workloads, bosk on 15 and lleaves on three. The
 single-precision quickscorer-rs baseline had a lower median on 12 of 13
 eligible workloads and tied Scorer on one at 2,750 ns. Scorer beat it once
-when comparing the batched Criterion medians. Small differences near
-the 41 ns timer resolution deserve caution.
+under batched Criterion timing. With that timing method, Scorer also
+beat LightGBM on 17 workloads and lleaves on four. Small differences
+near the 41 ns timer resolution deserve caution.
 
 These results cover warmed predictions on one machine. Measure your own
 model and row distribution, especially if p99 latency, model loading or

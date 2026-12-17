@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
 
 fn measurements(text: &str) -> BTreeMap<Workload<'_>, BTreeMap<&str, [&str; 3]>> {
-    let mut cases = BTreeMap::new();
+    let mut cases = BTreeMap::<_, BTreeMap<_, _>>::new();
     for line in text.lines().filter(|line| line.starts_with("| ")) {
         let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
         if cells.len() < 8 || cells[1].parse::<usize>().is_err() {
@@ -26,7 +26,7 @@ fn measurements(text: &str) -> BTreeMap<Workload<'_>, BTreeMap<&str, [&str; 3]>>
         let leaves = cells[2].rsplit('/').next().unwrap();
         let engines = cases
             .entry((dataset, cells[1], leaves, cells[3]))
-            .or_insert_with(BTreeMap::new);
+            .or_default();
         let old = engines.insert(engine, [cells[5], cells[6], cells[7]]);
         assert!(old.is_none(), "duplicate measurement: {line}");
     }
