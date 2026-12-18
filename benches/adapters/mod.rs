@@ -705,7 +705,14 @@ pub(crate) mod unix_ffi {
     pub(crate) const C_API_DTYPE_FLOAT64: c_int = 1;
 
     const LLEAVES_FBLOCKSIZE: usize = 34;
-    const LLEAVES_FCODEMODEL: &str = "large";
+    // The large LLVM code model emits absolute relocations on Linux Arm64
+    // that cannot be linked into the shared library used by this adapter.
+    // Only the bounded hardware suite opts into the small code model.
+    const LLEAVES_FCODEMODEL: &str = if option_env!("SPINNEY_LLEAVES_SMALL_MODEL").is_some() {
+        "small"
+    } else {
+        "large"
+    };
     const LLEAVES_FINLINE: bool = true;
     const LLEAVES_USE_FP64: bool = true;
     const LLEAVES_RAW_SCORE: bool = true;
@@ -1251,7 +1258,7 @@ pub(crate) mod unix_ffi {
             "expected_feat = int(sys.argv[3]); ",
             "assert m.num_model_per_iteration() == 1, f'unsupported num_classes={m.num_model_per_iteration()}'; ",
             "assert m.num_feature() == expected_feat, f'feature mismatch: model={m.num_feature()}, expected={expected_feat}'; ",
-            "m.compile(cache=sys.argv[2], raw_score=True, use_fp64=True, fblocksize=34, fcodemodel='large', finline=True)"
+            "m.compile(cache=sys.argv[2], raw_score=True, use_fp64=True, fblocksize=34, fcodemodel=sys.argv[4], finline=True)"
         );
         let py_output = Command::new(&python)
             .args([
@@ -1260,6 +1267,7 @@ pub(crate) mod unix_ffi {
                 &model_path.to_string_lossy(),
                 &obj_path.to_string_lossy(),
                 &expected_features.to_string(),
+                LLEAVES_FCODEMODEL,
             ])
             .output()
             .map_err(|err| {

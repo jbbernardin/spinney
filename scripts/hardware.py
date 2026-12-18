@@ -72,6 +72,8 @@ def _is_harness_output(relative: Path) -> bool:
 
 def verify(root: Path) -> None:
     """Raise ValueError for invalid inventory or hashes, excluding harness outputs."""
+    if root.is_symlink() or (root / MANIFEST).is_symlink():
+        raise ValueError("input root and manifest must not be symlinks")
     try:
         text = (root / MANIFEST).read_bytes().decode()
     except (OSError, UnicodeDecodeError) as err:
@@ -90,6 +92,8 @@ def verify(root: Path) -> None:
 
     for path in root.rglob("*"):
         relative = path.relative_to(root)
+        if path.is_symlink():
+            raise ValueError(f"input tree contains a symlink: {relative}")
         if path.is_file() and relative.as_posix() not in INVENTORY \
                 and not _is_harness_output(relative):
             raise ValueError(f"unexpected input file: {relative.as_posix()}")
@@ -250,7 +254,7 @@ def benchmark(root: Path, machine: str) -> None:
     rendered = []
     for index in (1, 2):
         run_id = f"{machine}-{stamp}-{attempt}-{index}"
-        env = dict(os.environ, OMP_NUM_THREADS="1", SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
+        env = dict(os.environ, OMP_NUM_THREADS="1", SPINNEY_LLEAVES_SMALL_MODEL="1", SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
                    SPINNEY_BENCH_DIR=str(root.absolute()), SPINNEY_MACHINE=machine,
                    SPINNEY_RUN_ID=run_id)
         subprocess.run(["cargo", "bench", "--bench", "baselines", "--", *CRITERION_ARGS],

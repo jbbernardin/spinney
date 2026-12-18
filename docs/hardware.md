@@ -11,7 +11,7 @@ dispatch. It has read-only permissions and never merges anything.
    `hardware-generator` artifact records its `pip freeze`, Python version,
    `uname -a` and the manifest.
 2. Each runner downloads the inputs and checks them against the manifest. Any
-   missing, changed or extra file, or a malformed manifest, fails the job
+   missing, changed or extra input file, symlink or malformed manifest fails the job
    before Cargo starts.
 3. Each runner makes two independent short harness runs, each with its own
    run ID. Runner jobs are independent (`fail-fast: false`).
@@ -19,9 +19,10 @@ dispatch. It has read-only permissions and never merges anything.
 ## Local reproduction
 
 Pinned dependencies: `lightgbm==4.7.0` and `numpy==2.5.5` everywhere,
-`scikit-learn==1.10.0` for generation only, and `lleaves==1.3.0` with
+`scikit-learn==1.10.0` for generation and the macOS OpenMP runtime, and `lleaves==1.3.0` with
 `llvmlite==0.44.0` for benchmarking. On macOS, install `libomp`
-(`brew install libomp`). Run every command from the repository root.
+(`brew install libomp`) or use the runtime bundled in the pinned scikit-learn
+wheel as the workflow does. Run every command from the repository root.
 
 ```sh
 python3 -m venv target/hardware-venv
@@ -35,6 +36,13 @@ $SPINNEY_PYTHON -B -m scripts.hardware benchmark target/hardware-inputs --machin
 
 To reuse the CI inputs, download the `hardware-inputs` artifact into an empty
 directory and run `verify` and `benchmark` on it instead of `generate`.
+
+The four bounded cases use the LLVM small code model for `lleaves` on all
+hosts. The large code model produces absolute relocations on Linux Arm64
+that fail when linking the benchmark shared library. The driver sets
+`SPINNEY_LLEAVES_SMALL_MODEL` at Cargo build time. The chosen value is part
+of the native cache key and the report. Leave this variable unset for the
+full grid, where very large models can exceed small code model limits.
 
 `benchmark` verifies the inputs, then runs this twice with a fresh
 `SPINNEY_RUN_ID` each time, `SPINNEY_REPORT_SAMPLES=1000` and
@@ -54,7 +62,7 @@ directories before benchmarking the same inputs again. The caches and the
 run without network or benchmarking:
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_hardware.py
+python3 -B -m unittest discover -s tests -p 'test_hardware*.py'
 ```
 
 ## Inputs
@@ -84,8 +92,9 @@ Original sources:
 
 ## Reports
 
-Each runner uploads `hardware-report-<runner>`, containing exactly two raw
-Markdown reports (a successful job fails if either is missing) and `provenance.txt` (runner, commit, `uname -a`, `rustc -vV`, Cargo
+Each runner must upload both raw Markdown reports. The artifact
+`hardware-report-<runner>` includes `provenance.txt` (runner, commit,
+`uname -a`, `rustc -vV`, Cargo
 and Python versions, `pip freeze`, `RUSTFLAGS` and the input manifest). Each
 report also records CPU, OS and architecture, compiler, build flags, target
 and every competitor version.
