@@ -74,3 +74,6 @@ The generator refuses a nonempty output directory because the harness
 discovers every case subdirectory containing `case.json`. Keep the manifest
 and Python package versions with the report at `target/real-benchmarks/report-real-data.md`.
 Compare baselines within one run and retain the harness correctness checks.
+
+For a paired real and synthetic power plant stream, see
+[synthetic benchmarks](synthetic-benchmarks.md).
