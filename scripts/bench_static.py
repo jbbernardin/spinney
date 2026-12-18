@@ -14,6 +14,7 @@ directory is executed or compiled. See docs/bench-static.md.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,20 +74,29 @@ def rust_str(text: str) -> str:
 
 
 def write_registry(directory: Path, generator: Path, output: Path,
-                   block_trees: int | None = None) -> None:
+                   block_trees: int | None = None, *,
+                   models: dict[str, str] | None = None) -> None:
     """Bind each case directory to its exact model snapshot, the raw function
-    generated from it and a fresh lleaves cache, using only generator stdout."""
+    generated from it and a fresh lleaves cache, using only generator stdout.
+
+    When `models` maps case names to SHA-256 digests, every case must be listed
+    and each snapshot must match its digest before the generator runs."""
     options = [] if block_trees is None else ["--block-trees", str(block_trees)]
     settings = ("static_trees " + " ".join(options)) if options else "static_trees defaults"
     snapshot = output.parent / "model.txt"
     entries, modules = [], []
-    for index, case in enumerate(case_dirs(directory)):
+    cases = case_dirs(directory)
+    if models is not None and {p.name for p in cases} != set(models):
+        raise DriverError("case directories differ from the verified model set")
+    for index, case in enumerate(cases):
         if case.is_symlink():
             raise DriverError(f"case directory cannot be a symlink: {case}")
         try:
             model = (case / "model.txt").read_bytes()
         except OSError as err:
             raise DriverError(f"cannot read model in {case}: {err}") from err
+        if models is not None and models.get(case.name) != hashlib.sha256(model).hexdigest():
+            raise DriverError(f"model in {case.name!r} does not match its verified digest")
         # Generate from a private copy so the registered bytes are exactly
         # the bytes the generator read.
         snapshot.write_bytes(model)

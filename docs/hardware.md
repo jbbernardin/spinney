@@ -15,6 +15,8 @@ dispatch. It has read-only permissions and never merges anything.
    before Cargo starts.
 3. Each runner makes two independent short harness runs, each with its own
    run ID. Runner jobs are independent (`fail-fast: false`).
+   The workflow passes `--generated`, so both runs also time the generated
+   Rust scorer described below.
 
 ## Local reproduction
 
@@ -31,7 +33,7 @@ target/hardware-venv/bin/python -m pip install lightgbm==4.7.0 numpy==2.5.5 \
 export OMP_NUM_THREADS=1 SPINNEY_PYTHON=target/hardware-venv/bin/python
 $SPINNEY_PYTHON -B -m scripts.hardware generate target/hardware-inputs
 $SPINNEY_PYTHON -B -m scripts.hardware verify target/hardware-inputs
-$SPINNEY_PYTHON -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host
+$SPINNEY_PYTHON -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host --generated
 ```
 
 To reuse the CI inputs, download the `hardware-inputs` artifact into an empty
@@ -64,6 +66,30 @@ run without network or benchmarking:
 ```sh
 python3 -B -m unittest discover -s tests -p 'test_hardware*.py'
 ```
+
+## Generated scorer
+
+`benchmark --generated` adds the `generated` engine from
+[static scorer comparisons](bench-static.md) to both short runs. Without the
+flag the command behaves as before and ignores any
+`SPINNEY_BENCH_STATIC_REGISTRY` in the environment.
+
+With the flag, after the inputs pass `verify` and the cache check, the driver
+builds the `static_trees` example once and writes one temporary registry
+outside the input directory, using the `scripts/bench_static.py` helpers. Each
+model is copied to that private directory and its SHA-256 is checked against
+the digest from the first `verify` before generation, so a model changed while
+Cargo builds stops the command before any benchmark runs. The registry holds
+only generator output and the exact verified model bytes. Both runs
+share this registry and its private `lleaves` caches, so no
+`.spinney-lleaves/` directory is created in the inputs. The registry and
+caches are deleted when the command ends. A report missing a `generated` row
+for any case fails the command before anything is published, and the inputs
+are verified again after the second run.
+
+These are short hosted trials. The `generated` ratio, like every other ratio,
+compares engines on the same host, case, inputs and run against `lleaves`.
+It makes no claim about performance elsewhere.
 
 ## Inputs
 
