@@ -85,7 +85,10 @@ def write_registry(directory: Path, generator: Path, output: Path,
     settings = ("static_trees " + " ".join(options)) if options else "static_trees defaults"
     snapshot = output.parent / "model.txt"
     entries, modules = [], []
-    for index, case in enumerate(case_dirs(directory)):
+    cases = case_dirs(directory)
+    if models is not None and {p.name for p in cases} != set(models):
+        raise DriverError("case directories differ from the verified model set")
+    for index, case in enumerate(cases):
         if case.is_symlink():
             raise DriverError(f"case directory cannot be a symlink: {case}")
         try:

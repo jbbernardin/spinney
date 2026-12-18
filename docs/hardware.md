@@ -33,7 +33,7 @@ target/hardware-venv/bin/python -m pip install lightgbm==4.7.0 numpy==2.5.5 \
 export OMP_NUM_THREADS=1 SPINNEY_PYTHON=target/hardware-venv/bin/python
 $SPINNEY_PYTHON -B -m scripts.hardware generate target/hardware-inputs
 $SPINNEY_PYTHON -B -m scripts.hardware verify target/hardware-inputs
-$SPINNEY_PYTHON -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host
+$SPINNEY_PYTHON -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host --generated
 ```
 
 To reuse the CI inputs, download the `hardware-inputs` artifact into an empty

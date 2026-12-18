@@ -326,7 +326,7 @@ def main() -> None:
     else:
         try:
             benchmark(args.root, args.machine, generated=args.generated)
-        except bench_static.DriverError as err:
+        except (bench_static.DriverError, OSError) as err:
             sys.exit(f"hardware: {err}")
 
 
