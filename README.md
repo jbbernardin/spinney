@@ -75,8 +75,9 @@ children fit in one 64-byte cache line. It builds this layout at load time.
 
 ### Scorer
 
-`Scorer` groups splits by feature. A comparison that rules out a left
-subtree clears its leaf bits. The first remaining bit in traversal order
+`Scorer` groups splits by feature and visits the right subtree first for
+thresholds below that feature's median cut. Each comparison that rules out
+the first subtree clears its leaf bits. The first remaining bit in traversal order
 selects the leaf. Multiple words represent larger trees, so the same method
 works beyond 128 leaves.
 
