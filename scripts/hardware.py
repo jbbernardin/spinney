@@ -18,6 +18,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -323,7 +324,10 @@ def main() -> None:
     elif args.command == "verify":
         verify(args.root)
     else:
-        benchmark(args.root, args.machine, generated=args.generated)
+        try:
+            benchmark(args.root, args.machine, generated=args.generated)
+        except bench_static.DriverError as err:
+            sys.exit(f"hardware: {err}")
 
 
 if __name__ == "__main__":
