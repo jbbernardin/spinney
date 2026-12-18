@@ -6,7 +6,7 @@ pub const BOSK_VERSION: &str = env!("SPINNEY_BOSK_VERSION");
 pub const CRITERION_VERSION: &str = env!("SPINNEY_CRITERION_VERSION");
 pub const QUICKSCORER_VERSION: &str = env!("SPINNEY_QUICKSCORER_VERSION");
 
-/// Raw scoring signature emitted by the static_trees example.
+/// Raw scoring signature emitted by the selected scorer generator.
 pub type GeneratedRaw = fn(&[f64]) -> Option<f64>;
 
 /// One case bound by `scripts/bench_static.py` to the scorer generated for it.

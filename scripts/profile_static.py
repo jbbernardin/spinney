@@ -142,7 +142,8 @@ def publish(library: Path, output: Path) -> None:
         raise
 
 
-def build(case: Path, output: Path, llvm_profdata: Path) -> None:
+def build(case: Path, output: Path, llvm_profdata: Path,
+          *, pool: Optional[str] = None) -> None:
     """Generate from model.txt, train on calibration and publish after bit checks.
 
     Use trusted checkout tools and private temporary build paths. Raise ValueError
@@ -159,10 +160,11 @@ def build(case: Path, output: Path, llvm_profdata: Path) -> None:
     if output.resolve() in inputs:
         raise ValueError("refusing to overwrite a case input with the output")
     model = case / "model.txt"
+    options = [] if pool is None else ["--pool", pool]
     try:
         generated = run(["cargo", "run", "--offline", "--quiet",
                          "--manifest-path", ROOT / "Cargo.toml",
-                         "--example", "static_trees", "--", model], cwd=ROOT).stdout
+                         "--example", "static_trees", "--", *options, model], cwd=ROOT).stdout
     except RuntimeError as error:
         raise ValueError(f"cannot generate scorer from model.txt: {error}") from error
     evaluation, calibration = read_inputs(case, model_width(generated))
@@ -216,9 +218,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="path of the published libspinney_fixed.rlib")
     parser.add_argument("--llvm-profdata", type=Path,
                         help="llvm-profdata matching rustc's LLVM (default: rustup llvm-tools)")
+    parser.add_argument("--pool", choices=("all", "leaves", "thresholds"),
+                        help="pool selected constants in the generated scorer")
     args = parser.parse_args(argv)
     try:
-        build(args.case, args.output, args.llvm_profdata or find_llvm_profdata())
+        build(args.case, args.output, args.llvm_profdata or find_llvm_profdata(), pool=args.pool)
     except (ValueError, RuntimeError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

@@ -13,7 +13,7 @@ pub enum Baseline {
     Flat,
     Scorer,
     Ranked,
-    /// Optional static_trees scorer in a complete runtime and external study.
+    /// Optional generated scorer in a complete runtime and external study.
     Generated,
 }
 
