@@ -120,8 +120,8 @@ def select(case: Path, out: Path, rounds: int = 7,
     check after choose(). Reject invalid inputs, counts, existing output or
     score mismatches with ValueError. Propagate unexpected tool failures.
     """
-    if rounds < 1 or rounds % 2 == 0:
-        raise ValueError("rounds must be a positive odd number")
+    if not 1 <= rounds <= 2**32 - 1 or rounds % 2 == 0:
+        raise ValueError("rounds must be a positive odd number fitting in u32")
     case = case.resolve()
     if out.exists():
         raise ValueError(f"{out} already exists")
