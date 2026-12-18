@@ -140,7 +140,8 @@ def _check_paths(fit: Path, output: Path, case_from: Path | None,
         raise ValueError("output must differ from fit")
     directories = [d for d in (case_from, case_out) if d is not None]
     for directory in directories:
-        if target.is_relative_to(directory.resolve()):
+        if target.is_relative_to(directory.resolve()) or (
+                directory.is_dir() and target.parent.is_dir() and target.parent.samefile(directory)):
             raise ValueError(f"output must lie outside {directory}")
     if not output.exists():
         return
@@ -156,8 +157,8 @@ def main() -> None:
     """Read --fit, --count and --seed, then write --output as two-decimal CSV.
 
     Accept --case-from and --case-out together. Report errors on stderr
-    with nonzero exit status. Check every path before writing anything so
-    the fit and both case directories are protected from overwrite.
+    with nonzero exit status. Check paths before export and again once
+    the new case exists so filesystem aliases cannot overwrite its files.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-from", type=Path,
@@ -177,6 +178,7 @@ def main() -> None:
         rows = rotate(fit, args.count, args.seed)
         if args.case_from:
             write_case(args.case_from, args.case_out, rows, args.seed)
+            _check_paths(args.fit, args.output, args.case_from, args.case_out)
         np.savetxt(args.output, rows, delimiter=",", fmt=f"%.{DECIMALS}f")
     except (OSError, ValueError, TypeError, RuntimeError) as error:
         sys.exit(f"rotate_power: {error}")
