@@ -28,6 +28,18 @@
 //! so no normalization repeats within a prediction. Only numbers produced by the
 //! generator are emitted, never feature names or other model text.
 //!
+//! # Blocks
+//!
+//! `static_trees --block-trees N model.txt` (or [`generate_with_blocks`])
+//! splits the ensemble into `#[inline(never)]` functions of at most `N`
+//! consecutive trees. `predict_raw` checks the width once and threads a single
+//! `f64` sum through the blocks in order, and each block adds its trees one at
+//! a time, so the result is the same left fold as the default output. Each
+//! block loads and derives only the feature values its own trees read, and
+//! its deep-subtree helpers take a block-specific features struct. Smaller
+//! functions may ease register pressure and compile time; the best `N`
+//! depends on the model and must be measured.
+//!
 //! # Limitations
 //!
 //! - Supports exactly the models `spinney::Model` accepts.
@@ -51,123 +63,23 @@ const ZERO_THRESHOLD: f64 = 1e-35_f32 as f64;
 /// objective. Both return `None` unless the row includes every training column
 /// and no extra columns. Invalid or unsupported models return a diagnostic.
 pub fn generate(text: &str) -> Result<String, String> {
-    let model: Model = text
-        .parse()
-        .map_err(|e: spinney::ParseError| e.to_string())?;
+    let model = parse(text)?;
     let width = model.feature_names.len();
-    let mut generator = Generator {
-        model: &model,
-        pending: Vec::new(),
-        uses_zero: false,
-    };
+    let mut generator = Generator::new(&model);
 
     // The entry point inlines the top of every tree.
-    let mut body = Body::default();
-    body.code.push_str("    let sum = 0.0_f64;\n");
-    for (index, tree) in model.trees.iter().enumerate() {
-        body.code.push_str("    let sum = sum + ");
-        if tree.splits.is_empty() {
-            body.code.push_str(&literal(tree.leaf_values[0]));
-        } else {
-            generator.subtree(&mut body, index, &Child::Split(0), 0, 1);
-        }
-        body.code.push_str(";\n");
-    }
-    body.code.push_str("    Some(sum)\n");
-
-    // Helpers continue subtrees that were cut off at the depth limit.
-    let mut helper_bodies = Vec::new();
-    while let Some((tree, node)) = generator.pending.pop() {
-        let mut helper = Body::default();
-        helper.code.push_str("    ");
-        generator.subtree(&mut helper, tree, &Child::Split(node), 0, 1);
-        helper.code.push('\n');
-        helper_bodies.push((helper_name(tree, node), helper));
-    }
-
-    // Helpers read derived values computed once in `predict_raw`, passed in
-    // a `Features` struct, so normalization never repeats within a prediction.
-    let mut shared: BTreeMap<usize, Uses> = BTreeMap::new();
-    for (_, helper) in &helper_bodies {
-        for (&f, &uses) in &helper.used {
-            shared.entry(f).or_default().merge(uses);
-        }
-    }
-    let mut computed = body.used.clone();
-    for (&f, &uses) in &shared {
-        computed.entry(f).or_default().merge(uses);
-    }
-
-    let mut entry = if computed.is_empty() {
+    let trees = generator.trees(0..model.trees.len(), "Features");
+    let mut entry = if trees.computed.is_empty() {
         format!("    if row.len() != {width} {{\n        return None;\n    }}\n")
     } else {
         format!("    let row = <&[f64; {width}]>::try_from(row).ok()?;\n")
     };
-    entry += &prelude(&computed);
-    let mut features = String::new();
-    if !helper_bodies.is_empty() {
-        let fields = names(&shared);
-        writeln!(
-            entry,
-            "    let features = &Features {{ {} }};",
-            fields.join(", ")
-        )
-        .unwrap();
-        features.push_str(
-            "\n/// Feature values shared with the helper functions.\nstruct Features {\n",
-        );
-        for name in &fields {
-            let ty = if name.starts_with('p') { "bool" } else { "f64" };
-            writeln!(features, "    {name}: {ty},").unwrap();
-        }
-        features.push_str("}\n");
-    }
-    entry += &body.code;
+    entry += &trees.setup;
+    entry.push_str("    let sum = 0.0_f64;\n");
+    entry += &trees.code;
+    entry.push_str("    Some(sum)\n");
 
-    let mut helpers = String::new();
-    for (name, helper) in &helper_bodies {
-        write!(
-            helpers,
-            "\nfn {name}(features: &Features) -> f64 {{\n    let Features {{ {}, .. }} = *features;\n{}}}\n",
-            names(&helper.used).join(", "),
-            helper.code
-        )
-        .unwrap();
-    }
-
-    let transform = match model.objective {
-        Objective::Regression => "    Some(raw)\n".to_string(),
-        Objective::Binary { sigmoid } => format!(
-            "    let sigmoid = {};\n    Some(1.0 / (1.0 + (-sigmoid * raw).exp()))\n",
-            literal(sigmoid)
-        ),
-    };
-    let zero = if generator.uses_zero {
-        format!(
-            "\n/// LightGBM's `kZeroThreshold`.\nconst ZERO: f64 = {};\n",
-            literal(ZERO_THRESHOLD)
-        )
-    } else {
-        String::new()
-    };
-
-    Ok(format!(
-        "//! Scorer generated by spinney's `static_trees` example. Do not edit.
-//!
-//! Features: {width}. Trees: {trees}.
-#![allow(clippy::collapsible_else_if, clippy::neg_cmp_op_on_partial_ord)]
-{zero}{features}
-/// Sums tree outputs in model order, or returns `None` for a row of the wrong width.
-pub fn predict_raw(row: &[f64]) -> Option<f64> {{
-{entry}}}
-
-/// Applies the model objective to [`predict_raw`].
-pub fn predict(row: &[f64]) -> Option<f64> {{
-    let raw = predict_raw(row)?;
-{transform}}}
-{helpers}",
-        trees = model.trees.len(),
-    ))
+    Ok(generator.finish(&entry, &trees.features, &trees.helpers))
 }
 
 /// Generate a scorer with the same interface and errors as [`generate`].
@@ -175,12 +87,64 @@ pub fn predict(row: &[f64]) -> Option<f64> {{
 /// Each non-inlined block folds at most `block_trees` consecutive trees into
 /// the incoming `f64` sum, preserving file order and rounding at every step.
 /// Zero is invalid. A limit larger than the ensemble fits it in one block.
-#[cfg_attr(test, allow(dead_code))]
 pub fn generate_with_blocks(text: &str, block_trees: usize) -> Result<String, String> {
-    todo!(
-        "generate blocks of {block_trees} trees from {} bytes",
-        text.len()
-    )
+    if block_trees == 0 {
+        return Err("block size must be at least one tree".to_string());
+    }
+    let model = parse(text)?;
+    let width = model.feature_names.len();
+    let count = model.trees.len();
+    let mut generator = Generator::new(&model);
+
+    let mut entry = if count == 0 {
+        format!("    if row.len() != {width} {{\n        return None;\n    }}\n")
+    } else {
+        format!("    let row = <&[f64; {width}]>::try_from(row).ok()?;\n")
+    };
+    entry.push_str("    let sum = 0.0_f64;\n");
+    let mut items = String::new();
+    for (block, start) in (0..count).step_by(block_trees).enumerate() {
+        let end = start.saturating_add(block_trees).min(count);
+        let trees = generator.trees(start..end, &format!("Block{block}Features"));
+        writeln!(entry, "    let sum = block{block}(row, sum);").unwrap();
+        // Each block loads and derives only the feature values it reads.
+        let row = if trees.computed.is_empty() {
+            "_row"
+        } else {
+            "row"
+        };
+        write!(
+            items,
+            "{}\n/// Adds trees {start} to {last} to `sum`, one at a time in model order.\n#[inline(never)]\nfn block{block}({row}: &[f64; {width}], sum: f64) -> f64 {{\n{}{}    sum\n}}\n{}",
+            trees.features,
+            trees.setup,
+            trees.code,
+            trees.helpers,
+            last = end - 1,
+        )
+        .unwrap();
+    }
+    entry.push_str("    Some(sum)\n");
+
+    Ok(generator.finish(&entry, "", &items))
+}
+
+fn parse(text: &str) -> Result<Model, String> {
+    text.parse().map_err(|e: spinney::ParseError| e.to_string())
+}
+
+/// Source for a run of consecutive trees, each folded into a local `sum`.
+struct Trees {
+    /// Feature index to every derived value the trees and their helpers read.
+    computed: BTreeMap<usize, Uses>,
+    /// Bindings for the derived values, plus the struct passed to helpers.
+    setup: String,
+    /// One `let sum = sum + ...;` statement per tree.
+    code: String,
+    /// The definition of the struct passed to helpers, if any.
+    features: String,
+    /// Helper functions continuing subtrees cut off at the depth limit.
+    helpers: String,
 }
 
 /// Source for one function body and the feature locals it reads.
@@ -217,7 +181,134 @@ struct Generator<'a> {
     uses_zero: bool,
 }
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
+    fn new(model: &'a Model) -> Self {
+        Generator {
+            model,
+            pending: Vec::new(),
+            uses_zero: false,
+        }
+    }
+
+    /// Emit trees `range`, inlining the top of each, with helpers that take
+    /// their shared feature values as a struct named `features_type`.
+    fn trees(&mut self, range: std::ops::Range<usize>, features_type: &str) -> Trees {
+        let mut body = Body::default();
+        for index in range {
+            let tree = &self.model.trees[index];
+            body.code.push_str("    let sum = sum + ");
+            if tree.splits.is_empty() {
+                body.code.push_str(&literal(tree.leaf_values[0]));
+            } else {
+                self.subtree(&mut body, index, &Child::Split(0), 0, 1);
+            }
+            body.code.push_str(";\n");
+        }
+
+        // Helpers continue subtrees that were cut off at the depth limit.
+        let mut helper_bodies = Vec::new();
+        while let Some((tree, node)) = self.pending.pop() {
+            let mut helper = Body::default();
+            helper.code.push_str("    ");
+            self.subtree(&mut helper, tree, &Child::Split(node), 0, 1);
+            helper.code.push('\n');
+            helper_bodies.push((helper_name(tree, node), helper));
+        }
+
+        // Helpers read derived values computed once by the caller, passed in
+        // a struct, so normalization never repeats within a prediction.
+        let mut shared: BTreeMap<usize, Uses> = BTreeMap::new();
+        for (_, helper) in &helper_bodies {
+            for (&f, &uses) in &helper.used {
+                shared.entry(f).or_default().merge(uses);
+            }
+        }
+        let mut computed = body.used;
+        for (&f, &uses) in &shared {
+            computed.entry(f).or_default().merge(uses);
+        }
+
+        let mut setup = prelude(&computed);
+        let mut features = String::new();
+        if !helper_bodies.is_empty() {
+            let fields = names(&shared);
+            writeln!(
+                setup,
+                "    let features = &{features_type} {{ {} }};",
+                fields.join(", ")
+            )
+            .unwrap();
+            write!(
+                features,
+                "\n/// Feature values shared with the helper functions.\nstruct {features_type} {{\n"
+            )
+            .unwrap();
+            for name in &fields {
+                let ty = if name.starts_with('p') { "bool" } else { "f64" };
+                writeln!(features, "    {name}: {ty},").unwrap();
+            }
+            features.push_str("}\n");
+        }
+
+        let mut helpers = String::new();
+        for (name, helper) in &helper_bodies {
+            write!(
+                helpers,
+                "\nfn {name}(features: &{features_type}) -> f64 {{\n    let {features_type} {{ {}, .. }} = *features;\n{}}}\n",
+                names(&helper.used).join(", "),
+                helper.code
+            )
+            .unwrap();
+        }
+
+        Trees {
+            computed,
+            setup,
+            code: body.code,
+            features,
+            helpers,
+        }
+    }
+
+    /// Assemble the scorer around the body of `predict_raw`.
+    fn finish(&self, entry: &str, features: &str, items: &str) -> String {
+        let model = self.model;
+        let width = model.feature_names.len();
+        let transform = match model.objective {
+            Objective::Regression => "    Some(raw)\n".to_string(),
+            Objective::Binary { sigmoid } => format!(
+                "    let sigmoid = {};\n    Some(1.0 / (1.0 + (-sigmoid * raw).exp()))\n",
+                literal(sigmoid)
+            ),
+        };
+        let zero = if self.uses_zero {
+            format!(
+                "\n/// LightGBM's `kZeroThreshold`.\nconst ZERO: f64 = {};\n",
+                literal(ZERO_THRESHOLD)
+            )
+        } else {
+            String::new()
+        };
+
+        format!(
+            "//! Scorer generated by spinney's `static_trees` example. Do not edit.
+//!
+//! Features: {width}. Trees: {trees}.
+#![allow(clippy::collapsible_else_if, clippy::neg_cmp_op_on_partial_ord)]
+{zero}{features}
+/// Sums tree outputs in model order, or returns `None` for a row of the wrong width.
+pub fn predict_raw(row: &[f64]) -> Option<f64> {{
+{entry}}}
+
+/// Applies the model objective to [`predict_raw`].
+pub fn predict(row: &[f64]) -> Option<f64> {{
+    let raw = predict_raw(row)?;
+{transform}}}
+{items}",
+            trees = model.trees.len(),
+        )
+    }
+
     /// Emit `child` as an expression, outlining it once `depth` hits the limit.
     fn subtree(
         &mut self,
@@ -335,9 +426,24 @@ fn literal(value: f64) -> String {
 /// Parse `N <model.txt>` after `--block-trees` and call [`generate_with_blocks`].
 /// Report invalid arguments or model errors before writing any output.
 fn block_source(
-    _args: impl Iterator<Item = std::ffi::OsString>,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    todo!("parse block arguments")
+    const USAGE: &str = "usage: static_trees --block-trees <N> <model.txt>";
+    let (Some(size), Some(path), None) = (args.next(), args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    let size = size
+        .to_str()
+        .and_then(|size| size.parse::<usize>().ok())
+        .filter(|&size| size > 0)
+        .ok_or_else(|| {
+            format!(
+                "--block-trees expects a positive integer up to {}",
+                usize::MAX
+            )
+        })?;
+    let text = std::fs::read_to_string(&path)?;
+    Ok(generate_with_blocks(&text, size)?)
 }
 
 /// Read one model path and write generated source to stdout.
