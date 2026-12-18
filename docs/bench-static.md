@@ -20,6 +20,16 @@ in the [benchmark guide](../benches/README.md). Subdirectories without
 unchanged to `cargo bench --bench baselines`. Drop `-- --test` to get
 Criterion measurements, or pass a Criterion filter there.
 
+Use `--mask` in place of `--block-trees N` to select the
+[mask generator](../examples/mask_trees.rs). The same `generated` column
+then reports `mask_trees` in the settings. Each tree must fit in 32 leaves.
+An unsupported case stops the run. The mask and padded leaf tables are
+limited to 1,048,576 entries, and wide feature sets increase table traffic.
+
+```sh
+python3 scripts/bench_static.py --bench-dir work/cases --mask -- --sample-size 30
+```
+
 `--block-trees N` is forwarded to the generator only when you supply it. Only
 use it if the checked-out `static_trees` accepts that flag. The value is
 recorded in the report's generator settings.
