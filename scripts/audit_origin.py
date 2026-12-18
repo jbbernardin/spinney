@@ -38,9 +38,13 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
     Order pairs by increasing (i, j), i < j. Avoid full distance matrices.
     """
     fit, rows = np.asarray(fit, float), np.asarray(rows, float)
-    scale = fit.std(axis=0)
-    scale[np.ptp(fit, axis=0) == 0] = 1
-    fit_scaled, rows_scaled = fit / scale, rows / scale
+    # Center on the first fit row before scaling, so large common offsets do
+    # not swamp small differences once divided by the scale.
+    origin = fit[0]
+    fit_centered, rows_centered = fit - origin, rows - origin
+    scale = fit_centered.std(axis=0)
+    scale[np.ptp(fit_centered, axis=0) == 0] = 1
+    fit_scaled, rows_scaled = fit_centered / scale, rows_centered / scale
     # Per-column integer codes shared by fit and rows, so equal values (including
     # 0.0 and -0.0) get one code and pair matches reduce to integer membership.
     fit_codes, row_codes, sizes = [], [], []
