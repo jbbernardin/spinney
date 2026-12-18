@@ -5,7 +5,9 @@
 //!
 //! Following QuickScorer, number leaves in left-to-right depth-first order.
 //! Each right decision clears the left subtree's bits, even at an unreached
-//! split. The first surviving bit selects the winning leaf. A sweep over each
+//! split. The first surviving leaf in that order is the winning leaf. Masks
+//! are emitted bit-reversed, so leaf 0 is the most significant bit and
+//! `leading_zeros` yields its slot directly. A sweep over each
 //! feature's sorted cuts builds cumulative masks by rank, with separate rows
 //! for NaN and near-zero inputs. Prediction intersects one row per used feature.
 //!
@@ -17,16 +19,19 @@
 //! halving steps over a one-based table padded with `+inf` to a power of two.
 //! NaN and values within LightGBM's `kZeroThreshold` of zero select their own
 //! rows, so every missing-value mode is exact. One loop ANDs the selected rows
-//! into a mask per tree, and the sum adds `LEAVES[offset + trailing_zeros]`
+//! into a mask per tree, and the sum adds `LEAVES[offset + leading_zeros]`
 //! tree by tree in model order, so raw scores match `spinney::Naive` bit for
 //! bit. All constants are written as exact bit patterns.
 //!
 //! # Cost and limits
 //!
-//! Mask storage grows with tree count times the total number of rank and
-//! special rows. Each mask takes 16 bits if every tree has at most 16 leaves,
-//! otherwise 32 bits. Models exceeding 32 leaves per tree or the generated
-//! size budget are rejected. This tradeoff suits small ensembles.
+//! Each mask takes 16 bits if every tree has at most 16 leaves, otherwise 32
+//! bits. The generated tables may hold at most 1,048,576 entries, counted as
+//! trees times the sum over used features of (distinct thresholds + 3), for
+//! the rank rows plus the NaN and near-zero rows, plus trees times 16 or 32
+//! padded leaf slots. Threshold tables for binary lifting are not counted.
+//! Models exceeding 32 leaves per tree or this budget are rejected. This
+//! tradeoff suits small ensembles.
 
 use spinney::{Child, MissingType, Model, Objective, Split, Tree};
 use std::fmt::Write;
@@ -62,7 +67,7 @@ pub fn generate(text: &str) -> Result<String, String> {
     }
     let width = model.feature_names.len();
     let count = model.trees.len();
-    let bits = if model.trees.iter().all(|t| t.leaf_values.len() <= 16) {
+    let bits: usize = if model.trees.iter().all(|t| t.leaf_values.len() <= 16) {
         16
     } else {
         32
@@ -70,9 +75,9 @@ pub fn generate(text: &str) -> Result<String, String> {
     let features = features(&model);
     let entries = features
         .iter()
-        .map(|f| (f.cuts.len() + 3) * count)
-        .chain([bits * count])
-        .try_fold(0usize, usize::checked_add)
+        .map(|f| f.cuts.len().checked_add(3)?.checked_mul(count))
+        .chain([bits.checked_mul(count)])
+        .try_fold(0usize, |sum, n| sum.checked_add(n?))
         .filter(|&n| n <= MAX_ENTRIES)
         .ok_or_else(|| {
             format!(
@@ -155,7 +160,7 @@ pub fn generate(text: &str) -> Result<String, String> {
         let rows: Vec<_> = feature
             .rows(&model, bits)
             .iter()
-            .map(|row| format!("    [{}],\n", join(row)))
+            .map(|row| format!("    [{}],\n", join(row, bits)))
             .collect();
         write!(
             out,
@@ -185,7 +190,7 @@ pub fn generate(text: &str) -> Result<String, String> {
     for i in 0..count {
         // Without splits every tree is one leaf, the first slot of its block.
         let base = i * bits;
-        let leaf = format!("masks[{i}].trailing_zeros() as usize & {}", bits - 1);
+        let leaf = format!("masks[{i}].leading_zeros() as usize & {}", bits - 1);
         let index = match (features.is_empty(), base) {
             (true, _) => base.to_string(),
             (false, 0) => leaf,
@@ -359,9 +364,11 @@ fn dfs_leaves(tree: &Tree) -> Vec<usize> {
     out
 }
 
-fn join(row: &[u32]) -> String {
+/// Emit mask words bit-reversed within `bits`, so depth-first slot k is
+/// bit `bits - 1 - k` and the winning slot is the count of leading zeros.
+fn join(row: &[u32], bits: usize) -> String {
     row.iter()
-        .map(u32::to_string)
+        .map(|w| (w.reverse_bits() >> (32 - bits)).to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
