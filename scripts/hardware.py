@@ -187,8 +187,10 @@ def _positive(cell: str) -> float:
     return value
 
 
-def summarize(markdown: str) -> Summary:
-    """Read one complete harness report or raise ValueError for invalid data."""
+def summarize(markdown: str, *, generated: bool = False) -> Summary:
+    """Require all baselines and, when requested, generated scores for every case."""
+    if generated:
+        raise NotImplementedError("generated Criterion ratios")
     lines = markdown.splitlines()
     machine = _header(lines, "Machine")
     run_id = _header(lines, "Run ID")
@@ -241,12 +243,15 @@ def _render(summary: Summary) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-def benchmark(root: Path, machine: str) -> None:
+def benchmark(root: Path, machine: str, *, generated: bool = False) -> None:
     """Verify inputs, run Cargo twice and publish separate summaries for this host.
 
-    The first run compiles fresh lleaves caches next to the verified models and
-    the second run reuses them, so no pre-existing native code is ever loaded.
+    By default the runs share fresh lleaves caches next to the verified models.
+    Generated trials share one temporary bench_static registry and private
+    caches across both cycles, with input verification before and after.
     """
+    if generated:
+        raise NotImplementedError("generated hardware trials")
     verify(root)
     _require_clean_cache(root)
     stamp = os.environ.get("GITHUB_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
@@ -282,6 +287,8 @@ def main() -> None:
         command = commands.add_parser(name)
         command.add_argument("root", type=Path)
         if name == "benchmark":
+            command.add_argument("--generated", action="store_true",
+                                 help="include the generated Rust scorer")
             command.add_argument("--machine", required=True,
                                  help="neutral label recorded in reports")
     args = parser.parse_args()
@@ -290,7 +297,7 @@ def main() -> None:
     elif args.command == "verify":
         verify(args.root)
     else:
-        benchmark(args.root, args.machine)
+        benchmark(args.root, args.machine, generated=args.generated)
 
 
 if __name__ == "__main__":
