@@ -1,0 +1,32 @@
+name: Profile hardware
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/profile-hardware.yml
+      - scripts/profile_hardware.py
+      - tests/test_profile_hardware.py
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      # Generate and upload one verified six-case artifact.
+      - run: exit 1
+
+  benchmark:
+    needs: generate
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # Install stable with llvm-tools-preview and hardware.yml dependencies.
+      # Verify inputs, benchmark twice and upload raw reports and ratios.
+      - run: exit 1

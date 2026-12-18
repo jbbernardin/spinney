@@ -143,12 +143,15 @@ def publish(library: Path, output: Path) -> None:
 
 
 def build(case: Path, output: Path, llvm_profdata: Path,
-          *, pool: Optional[str] = None) -> None:
+          *, pool: Optional[str] = None, metadata: Optional[str] = None) -> None:
     """Generate from model.txt, train on calibration and publish after bit checks.
 
+    Optional metadata identifies the same crate across all three builds.
     Use trusted checkout tools and private temporary build paths. Raise ValueError
     on invalid input or a verification mismatch, preserving any existing output.
     """
+    if metadata is not None:
+        raise NotImplementedError("apply distinct crate metadata in every build phase")
     case = case.resolve()
     # Execute exactly the path that was checked, never a PATH lookup.
     llvm_profdata = Path(llvm_profdata).resolve()
