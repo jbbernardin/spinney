@@ -143,9 +143,10 @@ def publish(library: Path, output: Path) -> None:
 
 
 def build(case: Path, output: Path, llvm_profdata: Path,
-          *, pool: Optional[str] = None) -> None:
+          *, pool: Optional[str] = None, metadata: Optional[str] = None) -> None:
     """Generate from model.txt, train on calibration and publish after bit checks.
 
+    Optional metadata identifies the same crate across all three builds.
     Use trusted checkout tools and private temporary build paths. Raise ValueError
     on invalid input or a verification mismatch, preserving any existing output.
     """
@@ -174,13 +175,14 @@ def build(case: Path, output: Path, llvm_profdata: Path,
         source = temp / "spinney_fixed.rs"
         source.write_text(generated)
         name = "libspinney_fixed.rlib"
+        crate = [] if metadata is None else [f"-Cmetadata={metadata}"]
 
-        plain = compile_library(source, temp / "plain" / name)
+        plain = compile_library(source, temp / "plain" / name, *crate)
         expected = score(plain, evaluation)
 
         profiles = temp / "profiles"
         profiles.mkdir()
-        instrumented = compile_library(source, temp / "instrumented" / name,
+        instrumented = compile_library(source, temp / "instrumented" / name, *crate,
                                        f"-Cprofile-generate={profiles}")
         score(instrumented, calibration, profiles)
         if not any(profiles.glob("*.profraw")):
@@ -188,7 +190,8 @@ def build(case: Path, output: Path, llvm_profdata: Path,
         merged = temp / "merged.profdata"
         run([llvm_profdata, "merge", "-o", merged, profiles], cwd=temp)
 
-        profiled = compile_library(source, temp / "profiled" / name, f"-Cprofile-use={merged}")
+        profiled = compile_library(source, temp / "profiled" / name, *crate,
+                                   f"-Cprofile-use={merged}")
         if score(profiled, evaluation) != expected:
             raise ValueError("profiled library differs from unprofiled raw scores")
         publish(profiled, output)
