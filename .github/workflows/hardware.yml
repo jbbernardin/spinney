@@ -7,6 +7,7 @@ on:
       - .github/workflows/hardware.yml
       - scripts/hardware.py
       - scripts/generate_benchmarks.py
+      - tests/test_hardware.py
   workflow_dispatch:
 
 permissions:
@@ -31,10 +32,26 @@ jobs:
         env:
           OMP_NUM_THREADS: '1'
         run: python -B -m scripts.hardware generate "$INPUTS"
+      - name: Record generator provenance
+        run: |
+          mkdir -p target/hardware-generator
+          {
+            echo "commit: $GITHUB_SHA"
+            uname -a
+            python --version
+            python -m pip freeze
+            echo "OMP_NUM_THREADS=1"
+            cat "$INPUTS/SHA256SUMS"
+          } > target/hardware-generator/provenance.txt
       - uses: actions/upload-artifact@v4
         with:
           name: hardware-inputs
           path: ${{ env.INPUTS }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hardware-generator
+          path: target/hardware-generator
           if-no-files-found: error
 
   benchmark:
@@ -83,8 +100,17 @@ jobs:
         env:
           SPINNEY_PYTHON: ${{ steps.python.outputs.python-path }}
         run: python -B -m scripts.hardware benchmark "$INPUTS" --machine "${{ matrix.runner }}"
-      - name: Collect reports
-        if: always()
+      - name: Collect both reports
+        run: |
+          shopt -s nullglob
+          reports=("$INPUTS"/report-*.md)
+          if [ "${#reports[@]}" -ne 2 ]; then
+            echo "expected exactly two reports, found ${#reports[@]}" >&2
+            exit 1
+          fi
+          cp "${reports[@]}" target/hardware-report/
+      - name: Collect partial reports for debugging
+        if: failure()
         run: cp "$INPUTS"/report-*.md target/hardware-report/ || true
       - uses: actions/upload-artifact@v4
         if: always()

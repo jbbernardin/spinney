@@ -101,6 +101,14 @@ def verify(root: Path) -> None:
             raise ValueError(f"hash mismatch: {relative}")
 
 
+def _require_clean_cache(root: Path) -> None:
+    """Refuse lleaves caches that the harness would load without recompiling."""
+    for case in CASE_DIRS:
+        cache = root / case / LLEAVES_CACHE
+        if cache.exists() or cache.is_symlink():
+            raise ValueError(f"remove pre-existing native cache before benchmarking: {cache}")
+
+
 def split_indices(size: int, seed: int) -> tuple[list[int], list[int]]:
     """Partition shuffled indices into training and at most 256 held-out rows."""
     if size < 2:
@@ -230,8 +238,13 @@ def _render(summary: Summary) -> str:
 
 
 def benchmark(root: Path, machine: str) -> None:
-    """Verify inputs, run Cargo twice and publish separate summaries for this host."""
+    """Verify inputs, run Cargo twice and publish separate summaries for this host.
+
+    The first run compiles fresh lleaves caches next to the verified models and
+    the second run reuses them, so no pre-existing native code is ever loaded.
+    """
     verify(root)
+    _require_clean_cache(root)
     stamp = os.environ.get("GITHUB_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     rendered = []

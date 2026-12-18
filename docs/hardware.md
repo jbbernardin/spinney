@@ -3,11 +3,13 @@
 The `Hardware benchmarks` workflow (`.github/workflows/hardware.yml`) runs the
 existing `cargo bench --bench baselines` harness on identical inputs across
 `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` and `macos-15-intel`. It runs on
-pull requests to `dev` that touch the workflow or its scripts, and on manual
+pull requests to `dev` that touch the workflow, its scripts or its tests, and on manual
 dispatch. It has read-only permissions and never merges anything.
 
 1. One Ubuntu job with Python 3.12 runs the offline unit tests, generates the
-   inputs once and uploads them with a `SHA256SUMS` manifest.
+   inputs once and uploads them with a `SHA256SUMS` manifest. A separate
+   `hardware-generator` artifact records its `pip freeze`, Python version,
+   `uname -a` and the manifest.
 2. Each runner downloads the inputs and checks them against the manifest. Any
    missing, changed or extra file, or a malformed manifest, fails the job
    before Cargo starts.
@@ -43,10 +45,13 @@ cargo bench --bench baselines -- --warm-up-time 0.03 --measurement-time 0.08 --s
 ```
 
 The harness checks every engine and native competitor against LightGBM raw
-scores before timing. The first run compiles `lleaves` into each case's
-`.spinney-lleaves/` directory and the second run reuses it. Those caches and
-the `report-*.md` files are the only extra files `verify` accepts. The
-unit tests run without network or benchmarking:
+scores before timing. `benchmark` refuses to start if any case already has a
+`.spinney-lleaves/` directory, because the harness loads an existing compiled
+library without rebuilding it. The first run then compiles `lleaves` into each
+case's `.spinney-lleaves/` directory and the second run reuses it. Delete those
+directories before benchmarking the same inputs again. The caches and the
+`report-*.md` files are the only extra files `verify` accepts. The unit tests
+run without network or benchmarking:
 
 ```sh
 python3 -B -m unittest discover -s tests -p test_hardware.py
@@ -56,20 +61,31 @@ python3 -B -m unittest discover -s tests -p test_hardware.py
 
 | Case | Source | Task | Trees | Leaves | Features | Rows |
 |---|---|---|---:|---:|---:|---:|
-| `breast_cancer_wisconsin` | existing generator | binary | 100 | 31 | 30 | 114 |
+| `breast_cancer_wisconsin` | existing generator, [load_breast_cancer](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_breast_cancer.html) | binary | 100 | 31 | 30 | 114 |
 | `synthetic_t100_l31_f200` | existing generator | regression | 100 | 31 | 200 | 256 |
 | `diabetes` | [load_diabetes](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_diabetes.html) | regression | 64 | 15 | 10 | 88 |
 | `digits` | [load_digits](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_digits.html) | binary, odd vs even digit | 64 | 15 | 64 | 256 |
 
 The first two cases reuse `scripts/generate_benchmarks.py` unchanged. For the
 two small cases, `split_indices` shuffles row indices with seed 42 and holds
-out a fifth of the rows, at most 256, which are never used for training. Both
-datasets ship with scikit-learn, so generation needs no download.
+out a fifth of the rows, at most 256, which are never used for training. All
+three real datasets ship with scikit-learn, so generation needs no download.
+Original sources:
+
+- Breast Cancer Wisconsin (Diagnostic): W. N. Street, W. H. Wolberg and
+  O. L. Mangasarian, UCI Machine Learning Repository,
+  <https://doi.org/10.24432/C5DW2B>.
+- Diabetes: B. Efron, T. Hastie, I. Johnstone and R. Tibshirani, "Least Angle
+  Regression", Annals of Statistics 32(2), 2004,
+  <https://doi.org/10.1214/009053604000000067>.
+- Digits: the test set of E. Alpaydin and C. Kaynak, Optical Recognition of
+  Handwritten Digits, UCI Machine Learning Repository,
+  <https://doi.org/10.24432/C50P49>.
 
 ## Reports
 
-Each runner uploads `hardware-report-<runner>`, containing both raw Markdown
-reports and `provenance.txt` (runner, commit, `uname -a`, `rustc -vV`, Cargo
+Each runner uploads `hardware-report-<runner>`, containing exactly two raw
+Markdown reports (a successful job fails if either is missing) and `provenance.txt` (runner, commit, `uname -a`, `rustc -vV`, Cargo
 and Python versions, `pip freeze`, `RUSTFLAGS` and the input manifest). Each
 report also records CPU, OS and architecture, compiler, build flags, target
 and every competitor version.
