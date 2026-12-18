@@ -1581,6 +1581,17 @@ mod static_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_another_generated_case_cannot_replace_a_case() {
+        let (root, cases) = fixture("alias");
+        let a = root.join("a");
+        fs::rename(&a, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), &a).unwrap();
+        assert!(bound_case(&cases, &a.join("model.txt")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn static_studies_never_use_case_local_lleaves_artifacts() {
         let (root, cases) = fixture("cache");
