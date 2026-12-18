@@ -42,9 +42,20 @@
 //!
 //! # Experimental constant pooling
 //!
-//! `static_trees --pool leaves|thresholds|all model.txt` selects which model
-//! constants to share in static arrays. Without this option constants stay
-//! inline. Measure code size and latency on the target machine.
+//! `static_trees --pool leaves|thresholds|all model.txt` (or
+//! [`generate_with_pool`]) is an optional experiment that moves leaf values,
+//! thresholds or both out of the instruction stream. The selected constants
+//! are deduplicated by their exact bits into one `static VALUES: [f64; N]` of
+//! `f64::from_bits` entries. `predict_raw` binds
+//! `std::hint::black_box(&VALUES)` once, so the compiler loads constants from
+//! the table instead of rematerializing them as immediates, and passes the
+//! reference to helpers as `&Values`. Every index is a constant within the
+//! array type's length, so no bounds checks remain. Summation order, missing
+//! value handling and the objective are unchanged, so raw scores still match
+//! [`spinney::Naive`] bit for bit. Pooling cannot be combined with
+//! `--block-trees`. Without `--pool` the output is unchanged. Whether pooling
+//! helps code size or latency depends on the model and machine and must be
+//! measured.
 //!
 //! # Limitations
 //!
@@ -63,42 +74,74 @@ const MAX_INLINE_DEPTH: usize = 32;
 const ZERO_THRESHOLD: f64 = 1e-35_f32 as f64;
 
 /// Which constants the optional `--pool` experiment stores in static arrays.
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PoolMode {
+    /// Pool leaf values only.
     Leaves,
+    /// Pool split thresholds only.
     Thresholds,
+    /// Pool leaf values and thresholds in one table.
     All,
+}
+
+impl PoolMode {
+    fn leaves(self) -> bool {
+        matches!(self, PoolMode::Leaves | PoolMode::All)
+    }
+
+    fn thresholds(self) -> bool {
+        matches!(self, PoolMode::Thresholds | PoolMode::All)
+    }
+}
+
+impl std::str::FromStr for PoolMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "leaves" => Ok(PoolMode::Leaves),
+            "thresholds" => Ok(PoolMode::Thresholds),
+            "all" => Ok(PoolMode::All),
+            _ => Err(format!(
+                "--pool expects leaves, thresholds or all, not {s:?}"
+            )),
+        }
+    }
 }
 
 /// Generator-side table of exact constants shared across trees and helpers.
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct ValuePool {
     indices: BTreeMap<u64, usize>,
     values: Vec<f64>,
 }
 
-#[allow(dead_code)]
 impl ValuePool {
     /// Return a stable, dense index, sharing entries only for identical bits.
-    pub(crate) fn intern(&mut self, _value: f64) -> usize {
-        todo!("intern model constants by their f64 bits")
+    pub(crate) fn intern(&mut self, value: f64) -> usize {
+        let next = self.values.len();
+        let index = *self.indices.entry(value.to_bits()).or_insert(next);
+        if index == next {
+            self.values.push(value);
+        }
+        index
     }
 
     /// Return the unique constants in array index order for emission.
     pub(crate) fn values(&self) -> &[f64] {
-        todo!("provide the indexed constants")
+        &self.values
     }
 }
 
 /// Generate the same scorer API as [`generate`] with selected constants pooled.
-/// Emit exact `from_bits` entries, bind each array reference through
-/// `std::hint::black_box` once in `predict_raw`, and pass it to helpers
-/// for constant-index loads.
-#[allow(dead_code)]
-pub fn generate_with_pool(_text: &str, _mode: PoolMode) -> Result<String, String> {
-    todo!("generate a pooled scorer")
+///
+/// Constants chosen by `mode` are read from one deduplicated
+/// `static VALUES` array of exact `from_bits` entries. `predict_raw` binds
+/// the array reference through `std::hint::black_box` once and passes it to
+/// helpers, which read it with constant indices. Errors match [`generate`].
+pub fn generate_with_pool(text: &str, mode: PoolMode) -> Result<String, String> {
+    let model = parse(text)?;
+    Ok(Generator::new(&model).with_pool(mode).whole())
 }
 
 /// Parse model text with `spinney::Model` and emit safe, self-contained Rust.
@@ -109,22 +152,7 @@ pub fn generate_with_pool(_text: &str, _mode: PoolMode) -> Result<String, String
 /// and no extra columns. Invalid or unsupported models return a diagnostic.
 pub fn generate(text: &str) -> Result<String, String> {
     let model = parse(text)?;
-    let width = model.feature_names.len();
-    let mut generator = Generator::new(&model);
-
-    // The entry point inlines the top of every tree.
-    let trees = generator.trees(0..model.trees.len(), "Features");
-    let mut entry = if trees.computed.is_empty() {
-        format!("    if row.len() != {width} {{\n        return None;\n    }}\n")
-    } else {
-        format!("    let row = <&[f64; {width}]>::try_from(row).ok()?;\n")
-    };
-    entry += &trees.setup;
-    entry.push_str("    let sum = 0.0_f64;\n");
-    entry += &trees.code;
-    entry.push_str("    Some(sum)\n");
-
-    Ok(generator.finish(&entry, &trees.features, &trees.helpers))
+    Ok(Generator::new(&model).whole())
 }
 
 /// Generate a scorer with the same interface and errors as [`generate`].
@@ -224,6 +252,9 @@ struct Generator<'a> {
     /// Subtrees, as (tree, split) pairs, still waiting for a helper function.
     pending: Vec<(usize, usize)>,
     uses_zero: bool,
+    /// Which constants to pool, if any, and the table they are pooled into.
+    mode: Option<PoolMode>,
+    pool: ValuePool,
 }
 
 impl<'a> Generator<'a> {
@@ -232,7 +263,49 @@ impl<'a> Generator<'a> {
             model,
             pending: Vec::new(),
             uses_zero: false,
+            mode: None,
+            pool: ValuePool::default(),
         }
+    }
+
+    fn with_pool(mut self, mode: PoolMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
+    /// The whole ensemble in `predict_raw`, inlining the top of every tree.
+    fn whole(mut self) -> String {
+        let model = self.model;
+        let width = model.feature_names.len();
+        let trees = self.trees(0..model.trees.len(), "Features");
+        let mut entry = if trees.computed.is_empty() {
+            format!("    if row.len() != {width} {{\n        return None;\n    }}\n")
+        } else {
+            format!("    let row = <&[f64; {width}]>::try_from(row).ok()?;\n")
+        };
+        if !self.pool.values().is_empty() {
+            // Hide the table's contents so constants are loaded, not rebuilt.
+            entry.push_str("    let values = std::hint::black_box(&VALUES);\n");
+        }
+        entry += &trees.setup;
+        entry.push_str("    let sum = 0.0_f64;\n");
+        entry += &trees.code;
+        entry.push_str("    Some(sum)\n");
+        self.finish(&entry, &trees.features, &trees.helpers)
+    }
+
+    /// A leaf value or threshold, read from the pool when `pooled`.
+    fn constant(&mut self, value: f64, pooled: bool) -> String {
+        if pooled {
+            format!("values[{}]", self.pool.intern(value))
+        } else {
+            literal(value)
+        }
+    }
+
+    fn leaf(&mut self, value: f64) -> String {
+        let pooled = self.mode.is_some_and(PoolMode::leaves);
+        self.constant(value, pooled)
     }
 
     /// Emit trees `range`, inlining the top of each, with helpers that take
@@ -243,7 +316,8 @@ impl<'a> Generator<'a> {
             let tree = &self.model.trees[index];
             body.code.push_str("    let sum = sum + ");
             if tree.splits.is_empty() {
-                body.code.push_str(&literal(tree.leaf_values[0]));
+                let leaf = self.leaf(tree.leaf_values[0]);
+                body.code.push_str(&leaf);
             } else {
                 self.subtree(&mut body, index, &Child::Split(0), 0, 1);
             }
@@ -295,11 +369,17 @@ impl<'a> Generator<'a> {
             features.push_str("}\n");
         }
 
+        // Every helper reaches a pooled constant, directly or via a callee.
+        let values = if self.mode.is_some() {
+            ", values: &Values"
+        } else {
+            ""
+        };
         let mut helpers = String::new();
         for (name, helper) in &helper_bodies {
             write!(
                 helpers,
-                "\nfn {name}(features: &{features_type}) -> f64 {{\n    let {features_type} {{ {}, .. }} = *features;\n{}}}\n",
+                "\nfn {name}(features: &{features_type}{values}) -> f64 {{\n    let {features_type} {{ {}, .. }} = *features;\n{}}}\n",
                 names(&helper.used).join(", "),
                 helper.code
             )
@@ -326,6 +406,20 @@ impl<'a> Generator<'a> {
                 literal(sigmoid)
             ),
         };
+        let values = self.pool.values();
+        let pool = if values.is_empty() {
+            String::new()
+        } else {
+            let mut out = format!(
+                "\n/// Distinct pooled constants, indexed by the generated code.\ntype Values = [f64; {}];\n\nstatic VALUES: Values = [\n",
+                values.len()
+            );
+            for &value in values {
+                writeln!(out, "    {},", literal(value)).unwrap();
+            }
+            out.push_str("];\n");
+            out
+        };
         let zero = if self.uses_zero {
             format!(
                 "\n/// LightGBM's `kZeroThreshold`.\nconst ZERO: f64 = {};\n",
@@ -340,7 +434,7 @@ impl<'a> Generator<'a> {
 //!
 //! Features: {width}. Trees: {trees}.
 #![allow(clippy::collapsible_else_if, clippy::neg_cmp_op_on_partial_ord)]
-{zero}{features}
+{zero}{pool}{features}
 /// Sums tree outputs in model order, or returns `None` for a row of the wrong width.
 pub fn predict_raw(row: &[f64]) -> Option<f64> {{
 {entry}}}
@@ -366,10 +460,14 @@ pub fn predict(row: &[f64]) -> Option<f64> {{
         let model = self.model;
         let nodes: &Tree = &model.trees[tree];
         match *child {
-            Child::Leaf(leaf) => body.code.push_str(&literal(nodes.leaf_values[leaf])),
+            Child::Leaf(leaf) => {
+                let leaf = self.leaf(nodes.leaf_values[leaf]);
+                body.code.push_str(&leaf);
+            }
             Child::Split(node) if depth == MAX_INLINE_DEPTH => {
                 self.pending.push((tree, node));
-                write!(body.code, "{}(features)", helper_name(tree, node)).unwrap();
+                let values = if self.mode.is_some() { ", values" } else { "" };
+                write!(body.code, "{}(features{values})", helper_name(tree, node)).unwrap();
             }
             Child::Split(node) => {
                 let split = &nodes.splits[node];
@@ -387,7 +485,8 @@ pub fn predict(row: &[f64]) -> Option<f64> {{
     /// A boolean expression that is true exactly when `Naive` would go left.
     fn condition(&mut self, body: &mut Body, split: &Split) -> String {
         let f = split.feature;
-        let t = literal(split.threshold);
+        let pooled = self.mode.is_some_and(PoolMode::thresholds);
+        let t = self.constant(split.threshold, pooled);
         let nan_left = match split.missing {
             MissingType::Zero => {
                 // NaN and |x| <= kZeroThreshold take the default direction.
@@ -492,10 +591,20 @@ fn block_source(
 }
 
 /// Parse the mode and model path following `--pool` and call [`generate_with_pool`].
+/// Report invalid arguments or model errors before writing any output.
 fn pool_source(
-    _args: impl Iterator<Item = std::ffi::OsString>,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    todo!("parse --pool leaves|thresholds|all <model.txt>")
+    const USAGE: &str = "usage: static_trees --pool leaves|thresholds|all <model.txt>";
+    let (Some(mode), Some(path), None) = (args.next(), args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    let mode = mode
+        .to_str()
+        .ok_or("--pool expects leaves, thresholds or all")?
+        .parse::<PoolMode>()?;
+    let text = std::fs::read_to_string(&path)?;
+    Ok(generate_with_pool(&text, mode)?)
 }
 
 /// Read one model path and write generated source to stdout.
@@ -512,7 +621,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let (Some(path), None) = (path, args.next()) else {
-        return Err("usage: static_trees [--block-trees <N>] <model.txt>".into());
+        return Err("usage: static_trees [--block-trees <N> | --pool <MODE>] <model.txt>".into());
     };
     let text = std::fs::read_to_string(&path)?;
     print!("{}", generate(&text)?);
