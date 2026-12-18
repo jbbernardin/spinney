@@ -28,7 +28,9 @@ All builds use the same private model snapshot. The selector checks raw
 score bits against plain on every selector row. Each library runs the same
 warmed Rust driver in a separate executable. Each round measures repeated
 single-row raw predictions with inputs and outputs passed through
-`black_box`. The lowest median wins, with ties resolved by ascending name.
+`black_box`. A warm-up of about 50 ms fixes the number of passes over the
+selector rows, so every round makes the same calls. The lowest median wins,
+with ties resolved by ascending name.
 
 Only after fixing the winner does the tool compare its raw bits with plain
 on every held-out row. A mismatch aborts publication. On success keep
