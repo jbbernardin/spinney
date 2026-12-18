@@ -76,13 +76,16 @@ def rust_str(text: str) -> str:
 
 def write_registry(directory: Path, generator: Path, output: Path,
                    block_trees: int | None = None, *,
-                   models: dict[str, str] | None = None) -> None:
+                   models: dict[str, str] | None = None, pool: str | None = None) -> None:
     """Bind each case directory to its exact model snapshot, the raw function
     generated from it and a fresh lleaves cache, using only generator stdout.
 
     When `models` maps case names to SHA-256 digests, every case must be listed
-    and each snapshot must match its digest before the generator runs."""
+    and each snapshot must match its digest before the generator runs.
+    Forward pool to static_trees and record the option in the settings."""
     options = [] if block_trees is None else ["--block-trees", str(block_trees)]
+    if pool is not None:
+        options += ["--pool", pool]
     settings = ("static_trees " + " ".join(options)) if options else "static_trees defaults"
     if generator.stem == "mask_trees":
         settings = "mask_trees"

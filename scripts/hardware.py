@@ -60,9 +60,9 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_manifest(root: Path) -> None:
-    """Write SHA256SUMS for all four cases as hex, two spaces and relative path."""
-    lines = [f"{_digest(root / relative)}  {relative}\n" for relative in sorted(INVENTORY)]
+def write_manifest(root: Path, inventory: frozenset[str] = INVENTORY) -> None:
+    """Write SHA256SUMS for the inventory (default: four cases) as hex, two spaces and path."""
+    lines = [f"{_digest(root / relative)}  {relative}\n" for relative in sorted(inventory)]
     (root / MANIFEST).write_bytes("".join(lines).encode())
 
 
@@ -75,7 +75,7 @@ def _is_harness_output(relative: Path) -> bool:
     return parts[0] in CASE_DIRS and parts[1] == LLEAVES_CACHE
 
 
-def verify(root: Path) -> dict[str, str]:
+def verify(root: Path, inventory: frozenset[str] = INVENTORY) -> dict[str, str]:
     """Raise ValueError for invalid inventory or hashes, excluding harness outputs.
 
     Returns the verified SHA-256 digests by relative path.
@@ -92,17 +92,17 @@ def verify(root: Path) -> dict[str, str]:
         if match is None:
             raise ValueError(f"malformed manifest line: {line!r}")
         digest, relative = match.groups()
-        if relative not in INVENTORY or relative in expected:
+        if relative not in inventory or relative in expected:
             raise ValueError(f"unexpected or duplicate manifest entry: {relative}")
         expected[relative] = digest
-    if set(expected) != INVENTORY:
-        raise ValueError(f"manifest misses {sorted(INVENTORY - set(expected))}")
+    if set(expected) != inventory:
+        raise ValueError(f"manifest misses {sorted(inventory - set(expected))}")
 
     for path in root.rglob("*"):
         relative = path.relative_to(root)
         if path.is_symlink():
             raise ValueError(f"input tree contains a symlink: {relative}")
-        if path.is_file() and relative.as_posix() not in INVENTORY \
+        if path.is_file() and relative.as_posix() not in inventory \
                 and not _is_harness_output(relative):
             raise ValueError(f"unexpected input file: {relative.as_posix()}")
     for relative, digest in expected.items():
@@ -114,9 +114,9 @@ def verify(root: Path) -> dict[str, str]:
     return expected
 
 
-def _require_clean_cache(root: Path) -> None:
+def _require_clean_cache(root: Path, cases=CASE_DIRS) -> None:
     """Refuse lleaves caches that the harness would load without recompiling."""
-    for case in CASE_DIRS:
+    for case in cases:
         cache = root / case / LLEAVES_CACHE
         if cache.exists() or cache.is_symlink():
             raise ValueError(f"remove pre-existing native cache before benchmarking: {cache}")
@@ -196,7 +196,8 @@ def _positive(cell: str) -> float:
     return value
 
 
-def summarize(markdown: str, *, generated: bool = False) -> Summary:
+def summarize(markdown: str, *, generated: bool = False,
+              datasets: tuple[str, ...] = DATASETS) -> Summary:
     """Require all baselines and, when requested, generated scores for every case."""
     expected = (*ENGINES, GENERATED) if generated else ENGINES
     lines = markdown.splitlines()
@@ -216,7 +217,7 @@ def summarize(markdown: str, *, generated: bool = False) -> Summary:
         if cells[0] == "Dataset" or set(cells[0]) <= {"-", ":"}:
             continue
         dataset, engine = cells[0], cells[4]
-        if dataset not in DATASETS or engine not in expected:
+        if dataset not in datasets or engine not in expected:
             raise ValueError(f"unexpected results row: {line!r}")
         if shapes.setdefault(dataset, tuple(cells[1:4])) != tuple(cells[1:4]):
             raise ValueError(f"inconsistent model shape for {dataset}")
@@ -225,7 +226,7 @@ def summarize(markdown: str, *, generated: bool = False) -> Summary:
             raise ValueError(f"duplicate row for {dataset} {engine}")
         engines[engine] = _positive(cells[8])
 
-    for dataset in DATASETS:
+    for dataset in datasets:
         missing = set(expected) - set(medians.get(dataset, {}))
         if missing:
             raise ValueError(f"{dataset} misses {sorted(missing)}")
@@ -278,26 +279,38 @@ def benchmark(root: Path, machine: str, *, generated: bool = False) -> None:
 def _run_cycles(root: Path, machine: str, registry: dict[str, str]) -> None:
     """Run both Cargo cycles, recheck inputs and only then publish the summaries."""
     generated = bool(registry)
-    stamp = os.environ.get("GITHUB_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
-    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     rendered = []
     for index in (1, 2):
-        run_id = f"{machine}-{stamp}-{attempt}-{index}"
-        env = {k: v for k, v in os.environ.items() if k != bench_static.REGISTRY_ENV}
-        env.update(registry, OMP_NUM_THREADS="1", SPINNEY_LLEAVES_SMALL_MODEL="1",
-                   SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
-                   SPINNEY_BENCH_DIR=str(root.absolute()), SPINNEY_MACHINE=machine,
-                   SPINNEY_RUN_ID=run_id)
-        subprocess.run(["cargo", "bench", "--bench", "baselines", "--", *CRITERION_ARGS],
-                       env=env, check=True, cwd=REPO)
-        summary = summarize((root / f"report-{run_id}.md").read_text(encoding="utf-8"),
-                            generated=generated)
+        run_id = f"{machine}-{run_stamp()}-{index}"
+        text = run_pass(root, machine, run_id, registry)
+        summary = summarize(text, generated=generated)
         if (summary.machine, summary.run_id) != (machine, run_id):
             raise ValueError(f"report provenance does not match {machine} {run_id}")
         rendered.append(_render(summary))
     verify(root)
+    publish("".join(rendered))
 
-    text = "".join(rendered)
+
+def run_stamp() -> str:
+    """Identify this workflow attempt, or the local start time outside CI."""
+    stamp = os.environ.get("GITHUB_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
+    return f"{stamp}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
+
+
+def run_pass(root: Path, machine: str, run_id: str, registry: dict[str, str]) -> str:
+    """Run one native Cargo pass on the shared inputs and return its raw report."""
+    env = {k: v for k, v in os.environ.items() if k != bench_static.REGISTRY_ENV}
+    env.update(registry, OMP_NUM_THREADS="1", SPINNEY_LLEAVES_SMALL_MODEL="1",
+               SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
+               SPINNEY_BENCH_DIR=str(root.absolute()), SPINNEY_MACHINE=machine,
+               SPINNEY_RUN_ID=run_id)
+    subprocess.run(["cargo", "bench", "--bench", "baselines", "--", *CRITERION_ARGS],
+                   env=env, check=True, cwd=REPO)
+    return (root / f"report-{run_id}.md").read_text(encoding="utf-8")
+
+
+def publish(text: str) -> None:
+    """Append to the GitHub job summary when set, otherwise print."""
     destination = os.environ.get("GITHUB_STEP_SUMMARY")
     if destination:
         with open(destination, "a", encoding="utf-8") as handle:
