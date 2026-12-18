@@ -402,6 +402,7 @@ pub fn prepare_baseline(
     match baseline {
         Baseline::Naive => prepare_spinney::<spinney::Naive>(baseline, &validated.content, rows),
         Baseline::Scorer => prepare_spinney::<spinney::Scorer>(baseline, &validated.content, rows),
+        Baseline::Ranked => prepare_spinney::<spinney::Ranked>(baseline, &validated.content, rows),
         Baseline::Flat => prepare_spinney::<spinney::Flat>(baseline, &validated.content, rows),
         Baseline::LightGbmCApi => prepare_lightgbm(model_path, rows, features),
         Baseline::Bosk => prepare_bosk(model_path, &validated, rows, features),

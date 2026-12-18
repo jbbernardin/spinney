@@ -12,10 +12,16 @@ pub enum Baseline {
     Naive,
     Flat,
     Scorer,
+    Ranked,
 }
 
 /// Engines that must be compared together on a shared set of inputs.
-pub const ENGINES: [Baseline; 3] = [Baseline::Naive, Baseline::Flat, Baseline::Scorer];
+pub const ENGINES: [Baseline; 4] = [
+    Baseline::Naive,
+    Baseline::Flat,
+    Baseline::Scorer,
+    Baseline::Ranked,
+];
 
 /// Select all applicable predictors using the adapter's inclusive leaf limit.
 pub fn baselines(leaves: usize, quickscorer_limit: usize) -> Vec<Baseline> {
