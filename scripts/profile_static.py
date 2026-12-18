@@ -150,8 +150,6 @@ def build(case: Path, output: Path, llvm_profdata: Path,
     Use trusted checkout tools and private temporary build paths. Raise ValueError
     on invalid input or a verification mismatch, preserving any existing output.
     """
-    if metadata is not None:
-        raise NotImplementedError("apply distinct crate metadata in every build phase")
     case = case.resolve()
     # Execute exactly the path that was checked, never a PATH lookup.
     llvm_profdata = Path(llvm_profdata).resolve()
@@ -177,13 +175,14 @@ def build(case: Path, output: Path, llvm_profdata: Path,
         source = temp / "spinney_fixed.rs"
         source.write_text(generated)
         name = "libspinney_fixed.rlib"
+        crate = [] if metadata is None else [f"-Cmetadata={metadata}"]
 
-        plain = compile_library(source, temp / "plain" / name)
+        plain = compile_library(source, temp / "plain" / name, *crate)
         expected = score(plain, evaluation)
 
         profiles = temp / "profiles"
         profiles.mkdir()
-        instrumented = compile_library(source, temp / "instrumented" / name,
+        instrumented = compile_library(source, temp / "instrumented" / name, *crate,
                                        f"-Cprofile-generate={profiles}")
         score(instrumented, calibration, profiles)
         if not any(profiles.glob("*.profraw")):
@@ -191,7 +190,8 @@ def build(case: Path, output: Path, llvm_profdata: Path,
         merged = temp / "merged.profdata"
         run([llvm_profdata, "merge", "-o", merged, profiles], cwd=temp)
 
-        profiled = compile_library(source, temp / "profiled" / name, f"-Cprofile-use={merged}")
+        profiled = compile_library(source, temp / "profiled" / name, *crate,
+                                   f"-Cprofile-use={merged}")
         if score(profiled, evaluation) != expected:
             raise ValueError("profiled library differs from unprofiled raw scores")
         publish(profiled, output)
