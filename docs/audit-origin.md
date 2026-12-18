@@ -3,7 +3,7 @@
 Run with NumPy, SciPy and scikit-learn from the repository root.
 
 ```sh
-python scripts/audit_origin.py --fit fit.csv --real holdout.csv --synthetic sample.csv --seed 17
+python -B scripts/audit_origin.py --fit fit.csv --real holdout.csv --synthetic sample.csv --seed 17
 ```
 
 Follow the [independent audit](audit-synthetic.md) CSV, seed and uniqueness
@@ -11,8 +11,12 @@ rules. Reserve the real holdout before fitting or tuning the generator.
 Fit rows supply reference values only. For each real or synthetic row,
 use the raw values, exact fit membership by column, nearest fit distances
 with and without the target, and exact same-row matches for every column
-pair. Scale Euclidean distances by fit population standard deviations,
-using scale one for constant columns.
+pair. Distances are SciPy `cdist` standardized Euclidean (`seuclidean`)
+with fit population variances, using variance one for constant columns.
+Raw differences are taken before division, so large shared offsets do not
+erase small ones. Queries run in chunks of about 2^20 distances (8 MiB of
+float64), so peak memory grows linearly with the fit and query sizes, not
+with their product.
 
 Stack real then synthetic (positive) and stratify by origin in one seeded
 50/50 split. Train a 240-tree random forest and histogram gradient boosting

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
 from scipy.stats import ks_2samp
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import train_test_split
@@ -25,9 +25,20 @@ CAVEAT = ("Passing cannot establish privacy or indistinguishability. It only mea
           "the margin.")
 
 
-def _nearest(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
-    """Euclidean distance from each row to its nearest fit row, via a k-d tree."""
-    return cKDTree(fit).query(rows)[0]
+# Bound each query chunk's distance block to about this many float64 values.
+CHUNK_CELLS = 1 << 20
+
+
+def _nearest(fit: np.ndarray, rows: np.ndarray, variance: np.ndarray) -> np.ndarray:
+    """Standardized Euclidean distance from each row to its nearest fit row.
+
+    cdist subtracts raw values before dividing by the variance, so large
+    shared offsets cannot erase local differences. Queries run in chunks so
+    peak memory stays near CHUNK_CELLS floats regardless of row counts.
+    """
+    step = max(1, CHUNK_CELLS // len(fit))
+    return np.concatenate([cdist(rows[i:i + step], fit, "seuclidean", V=variance).min(axis=1)
+                           for i in range(0, len(rows), step)])
 
 
 def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
@@ -38,13 +49,8 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
     Order pairs by increasing (i, j), i < j. Avoid full distance matrices.
     """
     fit, rows = np.asarray(fit, float), np.asarray(rows, float)
-    # Center on the first fit row before scaling, so large common offsets do
-    # not swamp small differences once divided by the scale.
-    origin = fit[0]
-    fit_centered, rows_centered = fit - origin, rows - origin
-    scale = fit_centered.std(axis=0)
-    scale[np.ptp(fit_centered, axis=0) == 0] = 1
-    fit_scaled, rows_scaled = fit_centered / scale, rows_centered / scale
+    variance = fit.var(axis=0)
+    variance[np.ptp(fit, axis=0) == 0] = 1
     # Per-column integer codes shared by fit and rows, so equal values (including
     # 0.0 and -0.0) get one code and pair matches reduce to integer membership.
     fit_codes, row_codes, sizes = [], [], []
@@ -57,8 +63,8 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
     pairs = [np.isin(row_codes[i] * sizes[j] + row_codes[j],
                      fit_codes[i] * sizes[j] + fit_codes[j])
              for i, j in combinations(range(fit.shape[1]), 2)]
-    distances = [_nearest(fit_scaled[:, :-1], rows_scaled[:, :-1]),
-                 _nearest(fit_scaled, rows_scaled)]
+    distances = [_nearest(fit[:, :-1], rows[:, :-1], variance[:-1]),
+                 _nearest(fit, rows, variance)]
     return np.column_stack([rows, *hits, *distances, *pairs]).astype(float)
 
 
