@@ -13,6 +13,8 @@ pub enum Baseline {
     Flat,
     Scorer,
     Ranked,
+    /// Optional static_trees scorer in a complete runtime and external study.
+    Generated,
 }
 
 /// Engines that must be compared together on a shared set of inputs.
@@ -91,6 +93,12 @@ pub fn report<'a>(
     validate_case(&case)?;
 
     let mut eligible = baselines(case.leaves, quickscorer_limit);
+    if measurements
+        .iter()
+        .any(|m| m.baseline == Baseline::Generated)
+    {
+        unimplemented!("require a complete study with Generated")
+    }
     // Keep external-only studies valid. Engine comparisons require all
     // Spinney engines alongside the full applicable set of external baselines.
     if measurements.iter().any(|m| ENGINES.contains(&m.baseline)) {

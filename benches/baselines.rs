@@ -24,7 +24,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 
-mod adapters;
+pub(crate) mod adapters;
 #[path = "harness/criterion_estimates.rs"]
 mod criterion_estimates;
 pub mod support;
@@ -76,26 +76,32 @@ impl OwnedRun {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TimerCharacteristics {
-    resolution_ns: u64,
-    overhead_ns: u64,
+pub(crate) struct TimerCharacteristics {
+    pub(crate) resolution_ns: u64,
+    pub(crate) overhead_ns: u64,
 }
 
-struct RenderedCaseRow {
-    dataset: String,
-    trees: usize,
-    requested_leaves: usize,
-    actual_leaves: usize,
-    features: usize,
-    baseline: Baseline,
-    median_ns: f64,
-    p99_ns: f64,
-    ns_per_tree: f64,
-    criterion_median_ns: Option<f64>,
-    agreement: AgreementSummary,
+pub(crate) struct RenderedCaseRow {
+    pub(crate) dataset: String,
+    pub(crate) trees: usize,
+    pub(crate) requested_leaves: usize,
+    pub(crate) actual_leaves: usize,
+    pub(crate) features: usize,
+    pub(crate) baseline: Baseline,
+    pub(crate) median_ns: f64,
+    pub(crate) p99_ns: f64,
+    pub(crate) ns_per_tree: f64,
+    pub(crate) criterion_median_ns: Option<f64>,
+    pub(crate) agreement: AgreementSummary,
 }
 
-fn baseline_label(baseline: Baseline) -> &'static str {
+/// Select the full study for this build, respecting the QuickScorer leaf limit.
+#[allow(dead_code)]
+pub(crate) fn study_baselines(_leaves: usize) -> Vec<Baseline> {
+    unimplemented!()
+}
+
+pub(crate) fn baseline_label(baseline: Baseline) -> &'static str {
     match baseline {
         Baseline::LightGbmCApi => "lightgbm_c_api",
         Baseline::Bosk => "bosk",
@@ -105,6 +111,7 @@ fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::Flat => "flat",
         Baseline::Scorer => "scorer",
         Baseline::Ranked => "ranked",
+        Baseline::Generated => unimplemented!(),
     }
 }
 
@@ -118,6 +125,7 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::Flat => 5,
         Baseline::Scorer => 6,
         Baseline::Ranked => 7,
+        Baseline::Generated => unimplemented!(),
     }
 }
 
@@ -410,7 +418,7 @@ fn sample_single_row_latencies(
     samples
 }
 
-fn format_report(
+pub(crate) fn format_report(
     run: Run<'_>,
     timer: TimerCharacteristics,
     report_samples: usize,
@@ -505,6 +513,7 @@ fn format_report(
                     row.agreement.rows_checked
                 )
             }
+            Baseline::Generated => unimplemented!(),
             Baseline::Bosk
             | Baseline::Lleaves
             | Baseline::Naive

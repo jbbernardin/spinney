@@ -103,3 +103,10 @@ fn extract_lock_package(lock_text: &str, package_name: &str) -> Option<String> {
     }
     Some(ver)
 }
+
+/// Stage the trusted SPINNEY_BENCH_STATIC_REGISTRY in OUT_DIR or emit an
+/// empty fallback. Track both the environment and the selected input file.
+#[allow(dead_code)]
+fn stage_registry() {
+    unimplemented!()
+}

@@ -388,6 +388,11 @@ where
     })
 }
 
+/// Resolve the generated raw function before timing. Fail on absent or stale input.
+fn prepare_generated(_model: &[u8], _rows: &[Vec<f64>]) -> Result<PreparedBaseline, PrepareError> {
+    unimplemented!()
+}
+
 /// Prepare one baseline adapter outside the timed prediction loop.
 pub fn prepare_baseline(
     baseline: Baseline,
@@ -400,6 +405,7 @@ pub fn prepare_baseline(
     let validated = validate_model_file(model_path, features)?;
 
     match baseline {
+        Baseline::Generated => prepare_generated(validated.content.as_bytes(), rows),
         Baseline::Naive => prepare_spinney::<spinney::Naive>(baseline, &validated.content, rows),
         Baseline::Scorer => prepare_spinney::<spinney::Scorer>(baseline, &validated.content, rows),
         Baseline::Ranked => prepare_spinney::<spinney::Ranked>(baseline, &validated.content, rows),
@@ -430,6 +436,9 @@ pub fn verify_baseline_agreement(
         ));
     }
 
+    if baseline == Baseline::Generated {
+        unimplemented!("check Generated raw scores bit for bit")
+    }
     let is_f32 = baseline == Baseline::QuickScorerRs;
     let mut abs_diffs = Vec::with_capacity(reference_raw.len());
     let mut ref_mags = Vec::with_capacity(reference_raw.len());
