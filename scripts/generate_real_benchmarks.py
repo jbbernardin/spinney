@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -35,6 +36,7 @@ else:
 SEED = 42
 HELD_OUT_ROWS = 256
 SHAPES = ((32, 15), (100, 31))
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 URL = "https://archive.ics.uci.edu/static/public/{id}/{filename}"
 LICENSE = "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)"
@@ -150,14 +152,22 @@ def archive_bytes(source: Source, cache: Path, offline: bool) -> bytes:
     """
     path = cache / source.filename
     if path.is_file():
+        if path.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError(f'{path} exceeds {MAX_ARCHIVE_BYTES} bytes')
         return _verify(source, path.read_bytes(), str(path))
     if offline:
         raise FileNotFoundError(
             f"{source.filename} is missing from cache {cache} and --offline is set"
         )
     url = URL.format(id=source.uci_id, filename=source.filename)
-    with urllib.request.urlopen(url) as response:
-        data = _verify(source, response.read(), url)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(MAX_ARCHIVE_BYTES + 1)
+    except (OSError, http.client.HTTPException) as error:
+        raise RuntimeError(f"cannot download {source.filename}: {error}") from error
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise ValueError(f"{source.filename} exceeds {MAX_ARCHIVE_BYTES} bytes")
+    _verify(source, data, url)
     cache.mkdir(parents=True, exist_ok=True)
     # Write through a temporary file so an interrupted run never leaves a partial cache entry.
     handle, temporary = tempfile.mkstemp(dir=cache, prefix=".download-")
@@ -221,7 +231,14 @@ def _rows(dataset: Dataset, records: Iterable[tuple[int, Sequence[Any]]]) -> lis
 def _text_records(dataset: Dataset, data: bytes) -> list[tuple[int, list[str]]]:
     lines = data.decode("utf-8-sig").splitlines()
     separator = "," if dataset.source.uci_id == BANKNOTE.uci_id else ";"
-    start = 1 if separator == ";" else 0  # Wine tables carry one header line.
+    start = 0
+    if separator == ";":
+        header = ('"fixed acidity";"volatile acidity";"citric acid";"residual sugar";'
+                  '"chlorides";"free sulfur dioxide";"total sulfur dioxide";"density";'
+                  '"pH";"sulphates";"alcohol";"quality"')
+        if not lines or lines[0] != header:
+            raise ValueError(f"{dataset.member}: unexpected wine header")
+        start = 1
     return [
         (number, line.split(separator))
         for number, line in enumerate(lines[start:], start + 1)

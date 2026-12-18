@@ -19,11 +19,15 @@ UCI Machine Learning Repository distributes these datasets under
 Keep the archives and generated cases local under `target/`. Supply the original
 ZIP files in the cache for offline use. Omit `--offline` to fetch missing files
 from `https://archive.ics.uci.edu/static/public/<id>/<filename>`. The generator
-checks SHA-256 on every read, including cache hits, and caches a download
+uses a 30-second network timeout and a 64 MiB archive limit. It checks
+SHA-256 on every read, including cache hits, and caches a download
 only after its digest matches. A cached file with the wrong digest is an
 error and is never replaced automatically. Check it against its source
 before you replace it. Only the named member of each archive is read, in
 memory, with a 64 MiB size cap. Nothing is extracted to disk.
+
+The generator writes `manifest.json` last. If training stops early, use a
+fresh output directory for the retry. The verified cache can be reused.
 
 ## Transformations and outputs
 
