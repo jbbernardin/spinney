@@ -1,0 +1,33 @@
+name: Optimized hardware benchmarks
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/optimized.yml
+      - scripts/optimized.py
+      - scripts/bench_static.py
+      - tests/test_optimized.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      # Generate and upload verified inputs and generator provenance once.
+      - run: exit 1
+
+  benchmark:
+    needs: generate
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # Mirror hardware.yml dependencies and OpenMP setup. Verify inputs,
+      # run all variants and always upload raw reports and provenance.
+      - run: exit 1
