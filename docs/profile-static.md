@@ -23,8 +23,17 @@ rustup component add llvm-tools-preview
 
 By default the tool looks for it in
 `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`. Pass `--llvm-profdata PATH`
-to use another binary. A mismatched LLVM version usually makes the merge or the
-final build fail.
+to use another binary. The path is resolved against the current directory and
+run as that absolute path, never looked up on `PATH`, so pass a full or
+relative path rather than a bare command name. A mismatched LLVM version
+usually makes the merge or the final build fail.
+
+The tool runs `cargo run --offline`, so it never touches the network. Fetch the
+checkout's dependencies once beforehand:
+
+```sh
+cargo fetch
+```
 
 A case directory holds three files:
 
@@ -39,6 +48,9 @@ value per model feature. Values must be finite.
 python3 scripts/profile_static.py --case path/to/case \
     --output out/libspinney_fixed.rlib
 ```
+
+Missing parent directories of `--output` are created when the library is
+published. The output may not be one of the case input files.
 
 The tool runs only `cargo`, `rustc` and `llvm-profdata` from your toolchain,
 plus a small driver whose source is fixed in the script. The model reaches the
@@ -106,6 +118,7 @@ directory, each as `--crate-type rlib --edition=2024 -O -Ccodegen-units=1`:
 
 The output is replaced atomically only if every raw score from step 3 has the
 same bits as step 1. On any failure an existing output file is left unchanged.
+The published file keeps the permissions `rustc` gave the built library.
 
 Tradeoffs:
 

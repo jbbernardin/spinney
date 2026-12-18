@@ -128,11 +128,16 @@ def compile_library(source: Path, output: Path, *flags: str) -> Path:
 
 
 def publish(library: Path, output: Path) -> None:
-    """Atomically replace `output` with `library`."""
+    """Atomically replace `output` with `library`, keeping the built file's mode.
+
+    Create missing parent directories of `output`.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=output.parent, prefix=f".{output.name}.", suffix=".tmp")
     os.close(fd)
     try:
         shutil.copyfile(library, temp)
+        shutil.copymode(library, temp)
         os.replace(temp, output)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
@@ -146,11 +151,19 @@ def build(case: Path, output: Path, llvm_profdata: Path) -> None:
     on invalid input or a verification mismatch, preserving any existing output.
     """
     case = case.resolve()
-    if case in Path(llvm_profdata).resolve().parents:
+    # Execute exactly the path that was checked, never a PATH lookup.
+    llvm_profdata = Path(llvm_profdata).resolve()
+    if case in llvm_profdata.parents:
         raise ValueError("refusing to run llvm-profdata from the case directory")
+    if not llvm_profdata.is_file():
+        raise ValueError(f"{llvm_profdata} is not a file")
+    inputs = {(case / name).resolve() for name in ("model.txt", "rows.csv", "calibration.csv")}
+    if output.resolve() in inputs:
+        raise ValueError("refusing to overwrite a case input with the output")
     model = case / "model.txt"
     try:
-        generated = run(["cargo", "run", "--quiet", "--manifest-path", ROOT / "Cargo.toml",
+        generated = run(["cargo", "run", "--offline", "--quiet",
+                         "--manifest-path", ROOT / "Cargo.toml",
                          "--example", "static_trees", "--", model], cwd=ROOT).stdout
     except RuntimeError as error:
         raise ValueError(f"cannot generate scorer from model.txt: {error}") from error
