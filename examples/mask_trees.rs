@@ -2,6 +2,10 @@
 //!
 //! Run `cargo run --release --example mask_trees -- model.txt > scorer.rs`.
 //! Include the result with `mod scorer;` and regenerate it when the model changes.
+//! The optional `--bucketed` before the path trades extra lookup storage for
+//! fewer dependent loads on suitable features. Crowded or unsafe ranges keep
+//! the normal rank search. Measure on representative rows before opting in.
+//! Without the flag the output is unchanged.
 //!
 //! Following QuickScorer, number leaves in left-to-right depth-first order.
 //! Each right decision clears the left subtree's bits, even at an unreached
@@ -23,6 +27,18 @@
 //! tree by tree in model order, so raw scores match `spinney::Naive` bit for
 //! bit. All constants are written as exact bit patterns.
 //!
+//! With `--bucketed`, a feature with more than three thresholds may instead
+//! use one affine lookup, `((x - min) * scale).clamp(0.0, size - 1) as usize`,
+//! into a power-of-two table of at most 512 buckets. The index is monotonic in
+//! `x`, and the generator computes each threshold's bucket with the same
+//! unfused operations, so every threshold in an earlier bucket is below `x`
+//! and every one in a later bucket is not. Each bucket stores that earlier
+//! count plus its own thresholds, at most two, padded with `+inf`, and two
+//! exact comparisons finish the rank. The smallest size that fits is used.
+//! Features with nonfinite thresholds, a range too wide or too narrow for a
+//! finite positive scale, or more than two thresholds in some bucket at every
+//! size keep the halving search.
+//!
 //! # Cost and limits
 //!
 //! Each mask takes 16 bits if every tree has at most 16 leaves, otherwise 32
@@ -30,6 +46,8 @@
 //! trees times the sum over used features of (distinct thresholds + 3), for
 //! the rank rows plus the NaN and near-zero rows, plus trees times 16 or 32
 //! padded leaf slots. Threshold tables for binary lifting are not counted.
+//! Each bucket counts as one entry, and a table is only planned while it fits
+//! the remaining budget, so `--bucketed` never accepts a larger model.
 //! Models exceeding 32 leaves per tree or this budget are rejected. This
 //! tradeoff suits small ensembles.
 
@@ -48,12 +66,131 @@ const MAX_ENTRIES: usize = 1 << 20;
 /// Largest threshold count ranked with a plain sum of comparisons.
 const MAX_SUMMED: usize = 3;
 
+/// Most buckets in one feature's rank lookup table.
+const MAX_BUCKETS: usize = 512;
+
+/// Exact correction for one bucket, padded with positive infinity.
+#[cfg_attr(test, allow(dead_code))]
+pub struct Bucket {
+    /// Number of distinct cuts mapped to earlier buckets.
+    pub prefix: usize,
+    /// Original cuts in increasing order, followed by padding.
+    pub candidates: [f64; 2],
+}
+
+/// A bounded affine index for one feature's sorted distinct cuts.
+#[cfg_attr(test, allow(dead_code))]
+pub struct BucketTable {
+    /// Finite origin subtracted before scaling.
+    pub min: f64,
+    /// Positive finite multiplier shared with the generated scorer.
+    pub scale: f64,
+    /// Power-of-two table with at most 512 entries.
+    pub buckets: Vec<Bucket>,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+impl BucketTable {
+    /// Try small powers of two within the remaining entry budget.
+    /// Return `None` for unsafe ranges or buckets with more than two cuts.
+    pub fn build(cuts: &[f64], remaining: usize) -> Option<Self> {
+        let (&min, &max) = (cuts.first()?, cuts.last()?);
+        if !min.is_finite() || !max.is_finite() {
+            return None;
+        }
+        let range = max - min;
+        (0..=MAX_BUCKETS.ilog2())
+            .map(|power| 1usize << power)
+            .take_while(|&size| size <= remaining)
+            .find_map(|size| {
+                let scale = size as f64 / range;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return None;
+                }
+                let mut buckets: Vec<_> = (0..size)
+                    .map(|_| Bucket {
+                        prefix: 0,
+                        candidates: [f64::INFINITY; 2],
+                    })
+                    .collect();
+                let mut filled = vec![0; size];
+                for &cut in cuts {
+                    let i = bucket_index(cut, min, scale, size);
+                    *buckets[i].candidates.get_mut(filled[i])? = cut;
+                    filled[i] += 1;
+                }
+                let mut prefix = 0;
+                for (bucket, n) in buckets.iter_mut().zip(filled) {
+                    bucket.prefix = prefix;
+                    prefix += n;
+                }
+                Some(Self {
+                    min,
+                    scale,
+                    buckets,
+                })
+            })
+    }
+
+    /// Emit the table and rank expression using identical, unfused subtract
+    /// and multiply operations at generation time and prediction time.
+    pub fn emit(&self, feature: usize, out: &mut String, body: &mut String) {
+        let size = self.buckets.len();
+        let entries: Vec<_> = self
+            .buckets
+            .iter()
+            .map(|b| {
+                let [c0, c1] = b.candidates.map(literal);
+                format!("({}, {c0}, {c1})", b.prefix)
+            })
+            .collect();
+        writeln!(
+            out,
+            "\n/// Feature {feature} buckets: earlier cut count, then up to two cuts padded with `+inf`.\n\
+             static B{feature}: [(usize, f64, f64); {size}] = [{}];",
+            entries.join(", ")
+        )
+        .unwrap();
+        // Rust never contracts the subtract and multiply into a fused
+        // multiply-add, so this matches `bucket_index` bit for bit. NaN
+        // casts to 0, and the mask only helps elide the bounds check.
+        writeln!(
+            body,
+            "    let b = &B{feature}[((x - {}) * {}).clamp(0.0, {}) as usize & {}];\n\
+             \x20   let rank = b.0 + usize::from(b.1 < x) + usize::from(b.2 < x);",
+            literal(self.min),
+            literal(self.scale),
+            literal((size - 1) as f64),
+            size - 1
+        )
+        .unwrap();
+    }
+}
+
+/// The bucket of a non-NaN `x`, monotonic in `x` for a finite `min` and a
+/// positive finite `scale`. The generated scorer repeats these operations.
+fn bucket_index(x: f64, min: f64, scale: f64, size: usize) -> usize {
+    ((x - min) * scale).clamp(0.0, (size - 1) as f64) as usize
+}
+
+/// Generate the same scorer API and enforce the same model limits as
+/// [`generate`], trying bounded bucket tables independently per feature.
+pub fn generate_bucketed(text: &str) -> Result<String, String> {
+    generate_with(text, true)
+}
+
 /// Parse a model and emit safe, dependency-free Rust or return a diagnostic.
 ///
 /// The generated `pub fn predict_raw(row: &[f64]) -> Option<f64>` sums exact
 /// leaf values in tree order. `pub fn predict(row: &[f64]) -> Option<f64>`
 /// applies the objective. Both return `None` for an incorrect row width.
 pub fn generate(text: &str) -> Result<String, String> {
+    generate_with(text, false)
+}
+
+/// Shared generator. With `bucketed`, features with more than
+/// [`MAX_SUMMED`] cuts try a [`BucketTable`] counted against the entry budget.
+fn generate_with(text: &str, bucketed: bool) -> Result<String, String> {
     let model: Model = text
         .parse()
         .map_err(|e: spinney::ParseError| e.to_string())?;
@@ -73,7 +210,7 @@ pub fn generate(text: &str) -> Result<String, String> {
         32
     };
     let features = features(&model);
-    let entries = features
+    let mut entries = features
         .iter()
         .map(|f| f.cuts.len().checked_add(3)?.checked_mul(count))
         .chain([bits.checked_mul(count)])
@@ -85,6 +222,18 @@ pub fn generate(text: &str) -> Result<String, String> {
                  use fewer trees or distinct thresholds"
             )
         })?;
+    let tables: Vec<_> = features
+        .iter()
+        .map(|feature| {
+            if !bucketed || feature.cuts.len() <= MAX_SUMMED {
+                return None;
+            }
+            let table =
+                BucketTable::build(&feature.cuts, (MAX_ENTRIES - entries).min(MAX_BUCKETS))?;
+            entries += table.buckets.len();
+            Some(table)
+        })
+        .collect();
     let word = format!("u{bits}");
 
     let mut out = format!(
@@ -103,11 +252,13 @@ pub fn generate(text: &str) -> Result<String, String> {
         )
     };
 
-    for feature in &features {
+    for (feature, table) in features.iter().zip(&tables) {
         let f = feature.index;
         let n = feature.cuts.len();
         writeln!(body, "    let x = row[{f}];").unwrap();
-        if n <= MAX_SUMMED {
+        if let Some(table) = table {
+            table.emit(f, &mut out, &mut body);
+        } else if n <= MAX_SUMMED {
             let terms: Vec<_> = feature
                 .cuts
                 .iter()
@@ -382,10 +533,13 @@ fn literal(value: f64) -> String {
 #[cfg_attr(test, allow(dead_code))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let (Some(path), None) = (args.next(), args.next()) else {
-        return Err("usage: mask_trees <model.txt>".into());
+    let source = match (args.next(), args.next(), args.next()) {
+        (Some(path), None, None) => generate(&std::fs::read_to_string(path)?)?,
+        (Some(flag), Some(path), None) if flag == "--bucketed" => {
+            generate_bucketed(&std::fs::read_to_string(path)?)?
+        }
+        _ => return Err("usage: mask_trees [--bucketed] <model.txt>".into()),
     };
-    let text = std::fs::read_to_string(path)?;
-    print!("{}", generate(&text)?);
+    print!("{source}");
     Ok(())
 }
