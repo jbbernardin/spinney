@@ -109,6 +109,14 @@ intersects one mask row per used feature. This favors narrow inputs. Use
 [`bench_static.py --mask`](docs/bench-static.md) to measure a fixed model
 against the same native baselines.
 
+The opt-in `--bucketed` flag replaces the chain of dependent halving loads
+for a feature with one affine bucket lookup and up to two exact threshold
+comparisons. Each table holds at most 512 buckets of 24 bytes, so the
+scorer grows and may evict more cache. Features with crowded thresholds or
+unsafe ranges keep the halving search. Decisions still use the original
+thresholds, so outputs are unchanged. Whether it is faster depends on the
+model and rows, so measure before adopting it.
+
 ## Correctness
 
 The [fixture generator](scripts/generate_fixtures.py) reloads each saved
