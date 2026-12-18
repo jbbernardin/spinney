@@ -409,6 +409,12 @@ fn bound_case<'a>(
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
+    if parent.is_symlink() {
+        return Err(PrepareError::Failed(format!(
+            "generated case directory cannot be a symlink: {}",
+            parent.display()
+        )));
+    }
     let dir = fs::canonicalize(parent).map_err(|err| {
         PrepareError::Failed(format!("cannot resolve {}: {err}", parent.display()))
     })?;

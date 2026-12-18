@@ -13,6 +13,7 @@ From the checkout root, with a directory of small benchmark cases:
 python3 scripts/bench_static.py --bench-dir target/small-cases -- --test
 ```
 
+Use real case directories. The driver and harness reject symlinked case directories.
 Each case subdirectory needs `case.json`, `model.txt` and `rows.csv` as described
 in the [benchmark guide](../benches/README.md). Subdirectories without
 `case.json` are ignored, as in the harness. Everything after `--` is passed

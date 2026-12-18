@@ -81,6 +81,8 @@ def write_registry(directory: Path, generator: Path, output: Path,
     snapshot = output.parent / "model.txt"
     entries, modules = [], []
     for index, case in enumerate(case_dirs(directory)):
+        if case.is_symlink():
+            raise DriverError(f"case directory cannot be a symlink: {case}")
         try:
             model = (case / "model.txt").read_bytes()
         except OSError as err:
@@ -133,9 +135,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 
 def main() -> None:
     """Require --bench-dir, isolate temporary code and pass arguments after -- to Criterion."""
-    args, criterion = parse_args(sys.argv[1:])
-    bench_dir = args.bench_dir.resolve()
     try:
+        args, criterion = parse_args(sys.argv[1:])
+        bench_dir = args.bench_dir.resolve()
         generator = build_generator()
         with tempfile.TemporaryDirectory(prefix="spinney-static-") as scratch:
             registry = Path(scratch) / "registry.rs"
@@ -144,7 +146,7 @@ def main() -> None:
                        **{REGISTRY_ENV: str(registry)})
             code = subprocess.run(["cargo", "bench", "--bench", "baselines", *criterion],
                                   cwd=ROOT, env=env).returncode
-    except DriverError as err:
+    except (DriverError, OSError) as err:
         sys.exit(f"bench_static: {err}")
     sys.exit(code)
 

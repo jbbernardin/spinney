@@ -598,6 +598,13 @@ fn benchmark_baselines(criterion: &mut Criterion) {
         .unwrap_or(DEFAULT_REPORT_SAMPLES);
 
     let cases = load_cases(&bench_dir).unwrap_or_else(|err| panic!("{err}"));
+    if spinney_bench_provenance::generated_settings().is_some() {
+        assert_eq!(
+            cases.len(),
+            spinney_bench_provenance::generated_cases().len(),
+            "case count changed after static generation"
+        );
+    }
     let owned_run = collect_run_provenance();
     let run = owned_run.as_ref();
     let timer = measure_timer_characteristics();
