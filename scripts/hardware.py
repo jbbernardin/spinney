@@ -4,6 +4,7 @@ Usage, from the repository root:
   python3 -B -m scripts.hardware generate target/hardware-inputs
   python3 -B -m scripts.hardware verify target/hardware-inputs
   python3 -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host
+  python3 -B -m scripts.hardware benchmark target/hardware-inputs --machine my-host --generated
 
 See docs/hardware.md for pinned dependencies and the CI matrix.
 """
@@ -17,10 +18,12 @@ import os
 import random
 import re
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from scripts import bench_static
 from scripts import generate_benchmarks as grid
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,6 +35,7 @@ INVENTORY = frozenset(f"{case}/{name}" for case in CASE_DIRS for name in CASE_FI
 LLEAVES_CACHE = ".spinney-lleaves"
 ENGINES = ("lightgbm_c_api", "bosk", "lleaves", "quickscorer_rs",
            "naive", "flat", "scorer", "ranked")
+GENERATED = "generated"
 REFERENCE = "lleaves"
 SMALL_TREES = 64
 SMALL_LEAVES = 15
@@ -189,8 +193,7 @@ def _positive(cell: str) -> float:
 
 def summarize(markdown: str, *, generated: bool = False) -> Summary:
     """Require all baselines and, when requested, generated scores for every case."""
-    if generated:
-        raise NotImplementedError("generated Criterion ratios")
+    expected = (*ENGINES, GENERATED) if generated else ENGINES
     lines = markdown.splitlines()
     machine = _header(lines, "Machine")
     run_id = _header(lines, "Run ID")
@@ -208,7 +211,7 @@ def summarize(markdown: str, *, generated: bool = False) -> Summary:
         if cells[0] == "Dataset" or set(cells[0]) <= {"-", ":"}:
             continue
         dataset, engine = cells[0], cells[4]
-        if dataset not in DATASETS or engine not in ENGINES:
+        if dataset not in DATASETS or engine not in expected:
             raise ValueError(f"unexpected results row: {line!r}")
         if shapes.setdefault(dataset, tuple(cells[1:4])) != tuple(cells[1:4]):
             raise ValueError(f"inconsistent model shape for {dataset}")
@@ -218,7 +221,7 @@ def summarize(markdown: str, *, generated: bool = False) -> Summary:
         engines[engine] = _positive(cells[8])
 
     for dataset in DATASETS:
-        missing = set(ENGINES) - set(medians.get(dataset, {}))
+        missing = set(expected) - set(medians.get(dataset, {}))
         if missing:
             raise ValueError(f"{dataset} misses {sorted(missing)}")
     ratios = {dataset: {engine: value / engines[REFERENCE]
@@ -237,7 +240,9 @@ def _render(summary: Summary) -> str:
         "| Engine | " + " | ".join(DATASETS) + " |",
         "|---|" + "---:|" * len(DATASETS),
     ]
-    for engine in ENGINES:
+    for engine in (*ENGINES, GENERATED):
+        if engine not in summary.ratios[DATASETS[0]]:
+            continue
         cells = " | ".join(f"{summary.ratios[d][engine]:.3f}" for d in DATASETS)
         lines.append(f"| {engine} | {cells} |")
     return "\n".join(lines) + "\n\n"
@@ -250,21 +255,35 @@ def benchmark(root: Path, machine: str, *, generated: bool = False) -> None:
     Generated trials share one temporary bench_static registry and private
     caches across both cycles, with input verification before and after.
     """
-    if generated:
-        raise NotImplementedError("generated hardware trials")
     verify(root)
     _require_clean_cache(root)
+    if not generated:
+        _run_cycles(root, machine, {})
+        return
+    generator = bench_static.build_generator()
+    with tempfile.TemporaryDirectory(prefix="spinney-hardware-") as scratch:
+        registry = Path(scratch) / "registry.rs"
+        bench_static.write_registry(root.resolve(), generator, registry)
+        _run_cycles(root, machine, {bench_static.REGISTRY_ENV: str(registry)})
+
+
+def _run_cycles(root: Path, machine: str, registry: dict[str, str]) -> None:
+    """Run both Cargo cycles, recheck inputs and only then publish the summaries."""
+    generated = bool(registry)
     stamp = os.environ.get("GITHUB_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     rendered = []
     for index in (1, 2):
         run_id = f"{machine}-{stamp}-{attempt}-{index}"
-        env = dict(os.environ, OMP_NUM_THREADS="1", SPINNEY_LLEAVES_SMALL_MODEL="1", SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
+        env = {k: v for k, v in os.environ.items() if k != bench_static.REGISTRY_ENV}
+        env.update(registry, OMP_NUM_THREADS="1", SPINNEY_LLEAVES_SMALL_MODEL="1",
+                   SPINNEY_REPORT_SAMPLES=REPORT_SAMPLES,
                    SPINNEY_BENCH_DIR=str(root.absolute()), SPINNEY_MACHINE=machine,
                    SPINNEY_RUN_ID=run_id)
         subprocess.run(["cargo", "bench", "--bench", "baselines", "--", *CRITERION_ARGS],
                        env=env, check=True, cwd=REPO)
-        summary = summarize((root / f"report-{run_id}.md").read_text(encoding="utf-8"))
+        summary = summarize((root / f"report-{run_id}.md").read_text(encoding="utf-8"),
+                            generated=generated)
         if (summary.machine, summary.run_id) != (machine, run_id):
             raise ValueError(f"report provenance does not match {machine} {run_id}")
         rendered.append(_render(summary))

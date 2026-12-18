@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/hardware.yml
       - scripts/hardware.py
+      - scripts/bench_static.py
       - scripts/generate_benchmarks.py
       - 'tests/test_hardware*.py'
   workflow_dispatch:
@@ -105,7 +106,7 @@ jobs:
       - name: Benchmark twice
         env:
           SPINNEY_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: python -B -m scripts.hardware benchmark "$INPUTS" --machine "${{ matrix.runner }}"
+        run: python -B -m scripts.hardware benchmark "$INPUTS" --machine "${{ matrix.runner }}" --generated
       - name: Collect both reports
         run: |
           shopt -s nullglob
