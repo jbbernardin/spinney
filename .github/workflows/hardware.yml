@@ -1,0 +1,21 @@
+name: Hardware benchmarks
+
+# TODO Add dev pull requests filtered to this workflow and scripts.
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "Input generation pending" && exit 1
+  benchmark:
+    needs: generate
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: echo "Verification and benchmarking pending" && exit 1
