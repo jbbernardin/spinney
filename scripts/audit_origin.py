@@ -51,8 +51,11 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
     fit, rows = np.asarray(fit, float), np.asarray(rows, float)
     # Center only for variance so a large offset cannot round away the mean
     # of small deviations. Keep raw coordinates for pairwise differences.
-    variance = (fit - fit[0]).var(axis=0)
-    variance[np.ptp(fit, axis=0) == 0] = 1
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        variance = (fit - fit[0]).var(axis=0)
+    variance[np.all(fit == fit[0], axis=0)] = 1
+    if not np.isfinite(variance).all() or np.any(variance <= 0):
+        raise ValueError("fit variance outside the supported floating-point range")
     # Per-column integer codes shared by fit and rows, so equal values (including
     # 0.0 and -0.0) get one code and pair matches reduce to integer membership.
     fit_codes, row_codes, sizes = [], [], []
@@ -67,6 +70,8 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
              for i, j in combinations(range(fit.shape[1]), 2)]
     distances = [_nearest(fit[:, :-1], rows[:, :-1], variance[:-1]),
                  _nearest(fit, rows, variance)]
+    if not all(np.isfinite(d).all() for d in distances):
+        raise ValueError("standardized distance outside the supported floating-point range")
     return np.column_stack([rows, *hits, *distances, *pairs]).astype(float)
 
 
