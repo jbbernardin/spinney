@@ -1,15 +1,12 @@
 name: CI
 
-# TODO: Limit this workflow to pull requests targeting main or dev.
 on:
-  push:
-    branches: [main, dev]
   pull_request:
+    branches: [main, dev]
 
-# TODO: Supersede older runs of this workflow for the same pull request.
-# concurrency:
-#   group:
-#   cancel-in-progress:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
