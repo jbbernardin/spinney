@@ -83,9 +83,9 @@ def write_registry(directory: Path, generator: Path, output: Path,
     When `models` maps case names to SHA-256 digests, every case must be listed
     and each snapshot must match its digest before the generator runs.
     Forward pool to static_trees and record the option in the settings."""
-    if pool is not None:
-        raise NotImplementedError
     options = [] if block_trees is None else ["--block-trees", str(block_trees)]
+    if pool is not None:
+        options += ["--pool", pool]
     settings = ("static_trees " + " ".join(options)) if options else "static_trees defaults"
     if generator.stem == "mask_trees":
         settings = "mask_trees"
