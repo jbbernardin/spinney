@@ -74,8 +74,11 @@ def _is_harness_output(relative: Path) -> bool:
     return parts[0] in CASE_DIRS and parts[1] == LLEAVES_CACHE
 
 
-def verify(root: Path) -> None:
-    """Raise ValueError for invalid inventory or hashes, excluding harness outputs."""
+def verify(root: Path) -> dict[str, str]:
+    """Raise ValueError for invalid inventory or hashes, excluding harness outputs.
+
+    Returns the verified SHA-256 digests by relative path.
+    """
     if root.is_symlink() or (root / MANIFEST).is_symlink():
         raise ValueError("input root and manifest must not be symlinks")
     try:
@@ -107,6 +110,7 @@ def verify(root: Path) -> None:
             raise ValueError(f"missing input file: {relative}")
         if _digest(path) != digest:
             raise ValueError(f"hash mismatch: {relative}")
+    return expected
 
 
 def _require_clean_cache(root: Path) -> None:
@@ -254,8 +258,10 @@ def benchmark(root: Path, machine: str, *, generated: bool = False) -> None:
     By default the runs share fresh lleaves caches next to the verified models.
     Generated trials share one temporary bench_static registry and private
     caches across both cycles, with input verification before and after.
+    Each model snapshot is checked against the first verification's digest
+    before the generator reads it.
     """
-    verify(root)
+    expected = verify(root)
     _require_clean_cache(root)
     if not generated:
         _run_cycles(root, machine, {})
@@ -263,7 +269,8 @@ def benchmark(root: Path, machine: str, *, generated: bool = False) -> None:
     generator = bench_static.build_generator()
     with tempfile.TemporaryDirectory(prefix="spinney-hardware-") as scratch:
         registry = Path(scratch) / "registry.rs"
-        bench_static.write_registry(root.resolve(), generator, registry)
+        models = {case: expected[f"{case}/model.txt"] for case in CASE_DIRS}
+        bench_static.write_registry(root.resolve(), generator, registry, models=models)
         _run_cycles(root, machine, {bench_static.REGISTRY_ENV: str(registry)})
 
 

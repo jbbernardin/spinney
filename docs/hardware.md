@@ -77,8 +77,10 @@ flag the command behaves as before and ignores any
 With the flag, after the inputs pass `verify` and the cache check, the driver
 builds the `static_trees` example once and writes one temporary registry
 outside the input directory, using the `scripts/bench_static.py` helpers. Each
-model is copied to that private directory before generation, so the registry
-holds only generator output and the exact verified model bytes. Both runs
+model is copied to that private directory and its SHA-256 is checked against
+the digest from the first `verify` before generation, so a model changed while
+Cargo builds stops the command before any benchmark runs. The registry holds
+only generator output and the exact verified model bytes. Both runs
 share this registry and its private `lleaves` caches, so no
 `.spinney-lleaves/` directory is created in the inputs. The registry and
 caches are deleted when the command ends. A report missing a `generated` row
