@@ -13,6 +13,9 @@
 //! - `SPINNEY_RUN_ID`: explicit run identifier for the report filename
 //! - `SPINNEY_MACHINE`: explicit neutral machine label (default: hashed hostname)
 //! - `SPINNEY_REPORT_SAMPLES`: single-row samples per baseline for median, p99 and ns/tree (default `1000`)
+//!
+//! `scripts/bench_static.py` adds the optional `generated` static scorer to
+//! the same run. See `docs/bench-static.md`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -96,9 +99,13 @@ pub(crate) struct RenderedCaseRow {
 }
 
 /// Select the full study for this build, respecting the QuickScorer leaf limit.
-#[allow(dead_code)]
-pub(crate) fn study_baselines(_leaves: usize) -> Vec<Baseline> {
-    unimplemented!()
+pub(crate) fn study_baselines(leaves: usize) -> Vec<Baseline> {
+    let mut study = support::baselines(leaves, QUICKSCORER_LEAF_LIMIT);
+    study.extend(support::ENGINES);
+    if spinney_bench_provenance::generated_settings().is_some() {
+        study.push(Baseline::Generated);
+    }
+    study
 }
 
 pub(crate) fn baseline_label(baseline: Baseline) -> &'static str {
@@ -111,7 +118,7 @@ pub(crate) fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::Flat => "flat",
         Baseline::Scorer => "scorer",
         Baseline::Ranked => "ranked",
-        Baseline::Generated => unimplemented!(),
+        Baseline::Generated => "generated",
     }
 }
 
@@ -125,7 +132,7 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::Flat => 5,
         Baseline::Scorer => 6,
         Baseline::Ranked => 7,
-        Baseline::Generated => unimplemented!(),
+        Baseline::Generated => 8,
     }
 }
 
@@ -513,13 +520,13 @@ pub(crate) fn format_report(
                     row.agreement.rows_checked
                 )
             }
-            Baseline::Generated => unimplemented!(),
             Baseline::Bosk
             | Baseline::Lleaves
             | Baseline::Naive
             | Baseline::Flat
             | Baseline::Scorer
-            | Baseline::Ranked => {
+            | Baseline::Ranked
+            | Baseline::Generated => {
                 format!("{:.2e}", row.agreement.max_abs_diff)
             }
         };
@@ -558,6 +565,12 @@ pub(crate) fn format_report(
         out,
         "- Naive, Flat, Scorer and Ranked must match every LightGBM raw score bit for bit.\n- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
     );
+    if rows.iter().any(|row| row.baseline == Baseline::Generated) {
+        let _ = writeln!(
+            out,
+            "- `generated` is Rust emitted by the `static_trees` example for each exact `model.txt` in this run and compiled into the harness. It must match every LightGBM raw score bit for bit. Its timings include no load or compile cost."
+        );
+    }
     if qs_total_cases > 0 {
         let _ = writeln!(
             out,
@@ -593,8 +606,7 @@ fn benchmark_baselines(criterion: &mut Criterion) {
     let mut rendered_rows: Vec<RenderedCaseRow> = Vec::new();
 
     for loaded in &cases {
-        let mut eligible = support::baselines(loaded.leaves, QUICKSCORER_LEAF_LIMIT);
-        eligible.extend(support::ENGINES);
+        let eligible = study_baselines(loaded.leaves);
         let mut prepared: Vec<(Baseline, Box<dyn Predictor>)> = Vec::with_capacity(eligible.len());
         let mut prep_errors: Vec<String> = Vec::new();
 

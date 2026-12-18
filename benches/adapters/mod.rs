@@ -388,9 +388,47 @@ where
     })
 }
 
+struct GeneratedAdapter {
+    raw: spinney_bench_provenance::GeneratedRaw,
+    rows: Vec<Vec<f64>>,
+}
+
+impl Predictor for GeneratedAdapter {
+    fn predict_row(&mut self, row_index: usize) -> f64 {
+        (self.raw)(&self.rows[row_index]).expect("validated row width")
+    }
+}
+
 /// Resolve the generated raw function before timing. Fail on absent or stale input.
-fn prepare_generated(_model: &[u8], _rows: &[Vec<f64>]) -> Result<PreparedBaseline, PrepareError> {
-    unimplemented!()
+fn prepare_generated(model: &[u8], rows: &[Vec<f64>]) -> Result<PreparedBaseline, PrepareError> {
+    let settings = spinney_bench_provenance::generated_settings().ok_or_else(|| {
+        PrepareError::Failed(
+            "no generated scorers in this build; run scripts/bench_static.py".to_string(),
+        )
+    })?;
+    let raw = spinney_bench_provenance::generated_raw(model).ok_or_else(|| {
+        PrepareError::Failed(
+            "model.txt does not match any generated scorer byte for byte; rerun scripts/bench_static.py"
+                .to_string(),
+        )
+    })?;
+    if let Some(index) = rows.iter().position(|row| raw(row).is_none()) {
+        return Err(PrepareError::Failed(format!(
+            "generated scorer rejected the width of evaluation row {index}"
+        )));
+    }
+    Ok(PreparedBaseline {
+        predictor: Box::new(GeneratedAdapter {
+            raw,
+            rows: rows.to_vec(),
+        }),
+        detail: BaselineDetail {
+            baseline: Baseline::Generated,
+            version: format!("spinney {} static_trees", env!("CARGO_PKG_VERSION")),
+            library_path: None,
+            settings: format!("predict_raw, f64, {settings}"),
+        },
+    })
 }
 
 /// Prepare one baseline adapter outside the timed prediction loop.
@@ -436,9 +474,6 @@ pub fn verify_baseline_agreement(
         ));
     }
 
-    if baseline == Baseline::Generated {
-        unimplemented!("check Generated raw scores bit for bit")
-    }
     let is_f32 = baseline == Baseline::QuickScorerRs;
     let mut abs_diffs = Vec::with_capacity(reference_raw.len());
     let mut ref_mags = Vec::with_capacity(reference_raw.len());
@@ -455,8 +490,8 @@ pub fn verify_baseline_agreement(
             ));
         }
 
-        if crate::support::ENGINES.contains(&baseline) && reference.to_bits() != candidate.to_bits()
-        {
+        let exact = baseline == Baseline::Generated || crate::support::ENGINES.contains(&baseline);
+        if exact && reference.to_bits() != candidate.to_bits() {
             return Err(format!(
                 "{baseline:?} raw score mismatch on row {row_idx}: expected {reference}, got {candidate}"
             ));
