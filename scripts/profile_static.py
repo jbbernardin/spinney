@@ -99,7 +99,7 @@ def score(library: Path, rows: Rows, profile_dir: Optional[Path] = None) -> list
         if profile_dir is not None:
             cmd.append(f"-Cprofile-generate={profile_dir}")
             env = {**os.environ, "LLVM_PROFILE_FILE": str(profile_dir / "calibration-%p.profraw")}
-        run(cmd, cwd=temp)
+        run(cmd, cwd=ROOT)
         data = "".join(
             ",".join(str(struct.unpack("<Q", struct.pack("<d", x))[0]) for x in row) + "\n"
             for row in rows
@@ -110,20 +110,18 @@ def score(library: Path, rows: Rows, profile_dir: Optional[Path] = None) -> list
     return [int(bits) for bits in output]
 
 
-def model_width(model: Path) -> int:
-    """Read the feature count from a header the trusted generator already accepted."""
-    for line in model.read_text().splitlines():
-        if line.startswith("Tree="):
-            break
-        if line.startswith("max_feature_idx="):
-            return int(line.split("=", 1)[1]) + 1
-    raise ValueError("model.txt has no max_feature_idx header")
+def model_width(generated: str) -> int:
+    """Use the feature count in the static_trees module we will compile."""
+    match = re.search(r"^//! Features: ([0-9]+)[.] Trees: [0-9]+[.]$", generated, re.MULTILINE)
+    if match is None:
+        raise ValueError("static_trees did not report the model dimensions")
+    return int(match[1])
 
 
 def compile_library(source: Path, output: Path, *flags: str) -> Path:
     """Compile generated source as the spinney_fixed rlib at `output`."""
     output.parent.mkdir()
-    run(["rustc", *LIBRARY_FLAGS, *flags, source, "-o", output], cwd=output.parent)
+    run(["rustc", *LIBRARY_FLAGS, *flags, source, "-o", output], cwd=ROOT)
     return output
 
 
@@ -167,7 +165,7 @@ def build(case: Path, output: Path, llvm_profdata: Path) -> None:
                          "--example", "static_trees", "--", model], cwd=ROOT).stdout
     except RuntimeError as error:
         raise ValueError(f"cannot generate scorer from model.txt: {error}") from error
-    evaluation, calibration = read_inputs(case, model_width(model))
+    evaluation, calibration = read_inputs(case, model_width(generated))
 
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
@@ -196,9 +194,9 @@ def build(case: Path, output: Path, llvm_profdata: Path) -> None:
 
 def find_llvm_profdata() -> Path:
     """Locate llvm-profdata shipped with the active rustc's llvm-tools-preview."""
-    sysroot = run(["rustc", "--print", "sysroot"]).stdout.strip()
+    sysroot = run(["rustc", "--print", "sysroot"], cwd=ROOT).stdout.strip()
     host = next(line.split(":", 1)[1].strip()
-                for line in run(["rustc", "-vV"]).stdout.splitlines()
+                for line in run(["rustc", "-vV"], cwd=ROOT).stdout.splitlines()
                 if line.startswith("host:"))
     tool = Path(sysroot) / "lib" / "rustlib" / host / "bin" / "llvm-profdata"
     if os.name == "nt":

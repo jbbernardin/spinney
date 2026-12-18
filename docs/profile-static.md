@@ -66,15 +66,18 @@ a split of the validation set. Keep them disjoint from `rows.csv` so the
 verification step measures rows the profile never saw. Repeated rows are
 allowed and weight the profile.
 
-One way to split a pool of rows, without overlap by value:
+For a headerless pool of numeric rows, split by feature vector to avoid overlap.
 
 ```python
 import csv, random
 
-rows = [tuple(map(float, r)) for r in csv.reader(open("pool.csv"))]
+with open("pool.csv", newline="") as pool:
+    rows = [tuple(map(float, r)) for r in csv.reader(pool)]
 unique = list(dict.fromkeys(rows))  # -0.0 and 0.0 count as the same vector
 random.Random(0).shuffle(unique)
-held_out = set(unique[: len(unique) // 5])
+if len(unique) < 2:
+    raise ValueError("need at least two distinct feature vectors")
+held_out = set(unique[: max(1, len(unique) // 5)])
 evaluation = [r for r in unique if r in held_out]
 calibration = [r for r in rows if r not in held_out]
 for name, part in [("rows.csv", evaluation), ("calibration.csv", calibration)]:
