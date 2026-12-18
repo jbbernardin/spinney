@@ -2,6 +2,9 @@
 //!
 //! Run `cargo run --release --example mask_trees -- model.txt > scorer.rs`.
 //! Include the result with `mod scorer;` and regenerate it when the model changes.
+//! The optional `--bucketed` before the path trades extra lookup storage for
+//! fewer dependent loads on suitable features. Crowded or unsafe ranges keep
+//! the normal rank search. Measure on representative rows before opting in.
 //!
 //! Following QuickScorer, number leaves in left-to-right depth-first order.
 //! Each right decision clears the left subtree's bits, even at an unreached
@@ -47,6 +50,47 @@ const MAX_ENTRIES: usize = 1 << 20;
 
 /// Largest threshold count ranked with a plain sum of comparisons.
 const MAX_SUMMED: usize = 3;
+
+/// Exact correction for one bucket, padded with positive infinity.
+#[cfg_attr(test, allow(dead_code))]
+pub struct Bucket {
+    /// Number of distinct cuts mapped to earlier buckets.
+    pub prefix: usize,
+    /// Original cuts in increasing order, followed by padding.
+    pub candidates: [f64; 2],
+}
+
+/// A bounded affine index for one feature's sorted distinct cuts.
+#[cfg_attr(test, allow(dead_code))]
+pub struct BucketTable {
+    /// Finite origin subtracted before scaling.
+    pub min: f64,
+    /// Positive finite multiplier shared with the generated scorer.
+    pub scale: f64,
+    /// Power-of-two table with at most 512 entries.
+    pub buckets: Vec<Bucket>,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+impl BucketTable {
+    /// Try small powers of two within the remaining entry budget.
+    /// Return `None` for unsafe ranges or buckets with more than two cuts.
+    pub fn build(_cuts: &[f64], _remaining: usize) -> Option<Self> {
+        todo!("plan exact rank buckets")
+    }
+
+    /// Emit the table and rank expression using identical, unfused subtract
+    /// and multiply operations at generation time and prediction time.
+    pub fn emit(&self, _feature: usize, _out: &mut String, _body: &mut String) {
+        todo!("emit bucketed rank")
+    }
+}
+
+/// Generate the same scorer API and enforce the same model limits as
+/// [`generate`], trying bounded bucket tables independently per feature.
+pub fn generate_bucketed(_text: &str) -> Result<String, String> {
+    todo!("generate bucketed scorer")
+}
 
 /// Parse a model and emit safe, dependency-free Rust or return a diagnostic.
 ///
@@ -382,10 +426,13 @@ fn literal(value: f64) -> String {
 #[cfg_attr(test, allow(dead_code))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let (Some(path), None) = (args.next(), args.next()) else {
-        return Err("usage: mask_trees <model.txt>".into());
+    let source = match (args.next(), args.next(), args.next()) {
+        (Some(path), None, None) => generate(&std::fs::read_to_string(path)?)?,
+        (Some(flag), Some(path), None) if flag == "--bucketed" => {
+            generate_bucketed(&std::fs::read_to_string(path)?)?
+        }
+        _ => return Err("usage: mask_trees [--bucketed] <model.txt>".into()),
     };
-    let text = std::fs::read_to_string(path)?;
-    print!("{}", generate(&text)?);
+    print!("{source}");
     Ok(())
 }
