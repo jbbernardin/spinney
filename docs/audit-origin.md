@@ -13,10 +13,12 @@ use the raw values, exact fit membership by column, nearest fit distances
 with and without the target, and exact same-row matches for every column
 pair. Distances are SciPy `cdist` standardized Euclidean (`seuclidean`)
 with fit population variances, using variance one for constant columns.
-Raw differences are taken before division, so large shared offsets do not
-erase small ones. Queries run in chunks of about 2^20 distances (8 MiB of
-float64), so peak memory grows linearly with the fit and query sizes, not
-with their product.
+Subtracting the first fit row before computing variance preserves small
+deviations around large offsets. The distance search uses the original
+coordinates and takes pairwise differences before scaling. Each query
+chunk stores at most 2^20 distances (8 MiB), or one distance per fit row
+if the fit table is larger. For a fixed column count, memory grows linearly
+with the total number of rows.
 
 Stack real then synthetic (positive) and stratify by origin in one seeded
 50/50 split. Train a 240-tree random forest and histogram gradient boosting

@@ -33,8 +33,8 @@ def _nearest(fit: np.ndarray, rows: np.ndarray, variance: np.ndarray) -> np.ndar
     """Standardized Euclidean distance from each row to its nearest fit row.
 
     cdist subtracts raw values before dividing by the variance, so large
-    shared offsets cannot erase local differences. Queries run in chunks so
-    peak memory stays near CHUNK_CELLS floats regardless of row counts.
+    shared offsets cannot erase local differences. Each distance block holds
+    at most max(CHUNK_CELLS, len(fit)) floats.
     """
     step = max(1, CHUNK_CELLS // len(fit))
     return np.concatenate([cdist(rows[i:i + step], fit, "seuclidean", V=variance).min(axis=1)
@@ -49,7 +49,9 @@ def detector_inputs(fit: np.ndarray, rows: np.ndarray) -> np.ndarray:
     Order pairs by increasing (i, j), i < j. Avoid full distance matrices.
     """
     fit, rows = np.asarray(fit, float), np.asarray(rows, float)
-    variance = fit.var(axis=0)
+    # Center only for variance so a large offset cannot round away the mean
+    # of small deviations. Keep raw coordinates for pairwise differences.
+    variance = (fit - fit[0]).var(axis=0)
     variance[np.ptp(fit, axis=0) == 0] = 1
     # Per-column integer codes shared by fit and rows, so equal values (including
     # 0.0 and -0.0) get one code and pair matches reduce to integer membership.
