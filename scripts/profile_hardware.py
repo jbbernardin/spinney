@@ -78,7 +78,7 @@ def training_rows(root: Path) -> dict[str, profile_static.Rows]:
     return result
 
 
-def generate_power(root: Path, cache: Path) -> None:
+def generate_power(root: Path, cache: Path, *, offline: bool = False) -> str:
     """Stage only real and centered POWER cases, using centered smoothing and write_case.
 
     Use synthesize_benchmarks in scratch space. Keep just the three harness files
@@ -90,9 +90,10 @@ def generate_power(root: Path, cache: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="spinney-power-") as scratch:
         out = Path(scratch) / "synthesized"
-        synth.generate(out, cache, False, synth.SEED)
+        synth.generate(out, cache, offline, synth.SEED)
         real = out / "cases" / POWER[0]
-        count = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["real_rows"]
+        metadata = (out / "manifest.json").read_text(encoding="utf-8")
+        count = json.loads(metadata)["real_rows"]
         fit = np.loadtxt(out / "fit.csv", delimiter=",", ndmin=2)
         rows = smooth_power.smooth(fit, count, synth.SEED, centered=True)
         centered = Path(scratch) / POWER[1]
@@ -101,6 +102,7 @@ def generate_power(root: Path, cache: Path) -> None:
             (root / name).mkdir(parents=True)
             for file in FILES:
                 shutil.copyfile(source / file, root / name / file)
+        return metadata
 
 
 def _write_manifest(root: Path) -> None:
@@ -109,7 +111,7 @@ def _write_manifest(root: Path) -> None:
     (root / hardware.MANIFEST).write_bytes("".join(lines).encode())
 
 
-def generate(root: Path, cache: Path) -> None:
+def generate(root: Path, cache: Path, *, offline: bool = False) -> str:
     """Generate hardware inputs once, filter held-out vectors from calibration,
     add POWER and seal the six cases with SHA256SUMS.
     """
@@ -122,9 +124,10 @@ def generate(root: Path, cache: Path) -> None:
         if not calibration:
             raise ValueError(f"{case} has no training rows outside its held-out set")
         grid._write_rows_csv(root / case / "calibration.csv", calibration)
-    generate_power(root, cache)
+    metadata = generate_power(root, cache, offline=True) if offline else generate_power(root, cache)
     _write_manifest(root)
     verify(root)
+    return metadata
 
 
 def verify(root: Path) -> dict[str, str]:
@@ -329,6 +332,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = commands.add_parser(name)
         command.add_argument("root", type=Path)
         if name == "generate":
+            command.add_argument("--source-manifest", type=Path)
+            command.add_argument("--offline", action="store_true")
             command.add_argument("--cache", type=Path, required=True,
                                  help="directory holding or receiving the UCI archive")
         if name == "benchmark":
@@ -339,7 +344,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "generate":
-            generate(args.root, args.cache)
+            metadata = generate(args.root, args.cache, offline=args.offline)
+            if args.source_manifest:
+                with args.source_manifest.open("x", encoding="utf-8") as dest:
+                    dest.write(metadata)
         elif args.command == "verify":
             verify(args.root)
         else:
