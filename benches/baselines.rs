@@ -13,6 +13,9 @@
 //! - `SPINNEY_RUN_ID`: explicit run identifier for the report filename
 //! - `SPINNEY_MACHINE`: explicit neutral machine label (default: hashed hostname)
 //! - `SPINNEY_REPORT_SAMPLES`: single-row samples per baseline for median, p99 and ns/tree (default `1000`)
+//!
+//! `scripts/bench_static.py` adds the optional `generated` static scorer to
+//! the same run. See `docs/bench-static.md`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -24,7 +27,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 
-mod adapters;
+pub(crate) mod adapters;
 #[path = "harness/criterion_estimates.rs"]
 mod criterion_estimates;
 pub mod support;
@@ -76,26 +79,36 @@ impl OwnedRun {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TimerCharacteristics {
-    resolution_ns: u64,
-    overhead_ns: u64,
+pub(crate) struct TimerCharacteristics {
+    pub(crate) resolution_ns: u64,
+    pub(crate) overhead_ns: u64,
 }
 
-struct RenderedCaseRow {
-    dataset: String,
-    trees: usize,
-    requested_leaves: usize,
-    actual_leaves: usize,
-    features: usize,
-    baseline: Baseline,
-    median_ns: f64,
-    p99_ns: f64,
-    ns_per_tree: f64,
-    criterion_median_ns: Option<f64>,
-    agreement: AgreementSummary,
+pub(crate) struct RenderedCaseRow {
+    pub(crate) dataset: String,
+    pub(crate) trees: usize,
+    pub(crate) requested_leaves: usize,
+    pub(crate) actual_leaves: usize,
+    pub(crate) features: usize,
+    pub(crate) baseline: Baseline,
+    pub(crate) median_ns: f64,
+    pub(crate) p99_ns: f64,
+    pub(crate) ns_per_tree: f64,
+    pub(crate) criterion_median_ns: Option<f64>,
+    pub(crate) agreement: AgreementSummary,
 }
 
-fn baseline_label(baseline: Baseline) -> &'static str {
+/// Select the full study for this build, respecting the QuickScorer leaf limit.
+pub(crate) fn study_baselines(leaves: usize) -> Vec<Baseline> {
+    let mut study = support::baselines(leaves, QUICKSCORER_LEAF_LIMIT);
+    study.extend(support::ENGINES);
+    if spinney_bench_provenance::generated_settings().is_some() {
+        study.push(Baseline::Generated);
+    }
+    study
+}
+
+pub(crate) fn baseline_label(baseline: Baseline) -> &'static str {
     match baseline {
         Baseline::LightGbmCApi => "lightgbm_c_api",
         Baseline::Bosk => "bosk",
@@ -105,6 +118,7 @@ fn baseline_label(baseline: Baseline) -> &'static str {
         Baseline::Flat => "flat",
         Baseline::Scorer => "scorer",
         Baseline::Ranked => "ranked",
+        Baseline::Generated => "generated",
     }
 }
 
@@ -118,6 +132,7 @@ fn baseline_sort_key(baseline: Baseline) -> u8 {
         Baseline::Flat => 5,
         Baseline::Scorer => 6,
         Baseline::Ranked => 7,
+        Baseline::Generated => 8,
     }
 }
 
@@ -410,7 +425,7 @@ fn sample_single_row_latencies(
     samples
 }
 
-fn format_report(
+pub(crate) fn format_report(
     run: Run<'_>,
     timer: TimerCharacteristics,
     report_samples: usize,
@@ -510,7 +525,8 @@ fn format_report(
             | Baseline::Naive
             | Baseline::Flat
             | Baseline::Scorer
-            | Baseline::Ranked => {
+            | Baseline::Ranked
+            | Baseline::Generated => {
                 format!("{:.2e}", row.agreement.max_abs_diff)
             }
         };
@@ -549,6 +565,12 @@ fn format_report(
         out,
         "- Naive, Flat, Scorer and Ranked must match every LightGBM raw score bit for bit.\n- `f64` baselines (`bosk`, `lleaves`) must match `lightgbm_c_api` raw scores within mixed tolerance `{F64_AGREEMENT_MIXED_TOL:.0e} * max(|ref|, 1.0)` on every evaluation row."
     );
+    if rows.iter().any(|row| row.baseline == Baseline::Generated) {
+        let _ = writeln!(
+            out,
+            "- `generated` is Rust emitted by the `static_trees` example for each exact `model.txt` in this run and compiled into the harness. It must match every LightGBM raw score bit for bit. Its timings include no load or compile cost."
+        );
+    }
     if qs_total_cases > 0 {
         let _ = writeln!(
             out,
@@ -576,6 +598,13 @@ fn benchmark_baselines(criterion: &mut Criterion) {
         .unwrap_or(DEFAULT_REPORT_SAMPLES);
 
     let cases = load_cases(&bench_dir).unwrap_or_else(|err| panic!("{err}"));
+    if spinney_bench_provenance::generated_settings().is_some() {
+        assert_eq!(
+            cases.len(),
+            spinney_bench_provenance::generated_cases().len(),
+            "case count changed after static generation"
+        );
+    }
     let owned_run = collect_run_provenance();
     let run = owned_run.as_ref();
     let timer = measure_timer_characteristics();
@@ -584,8 +613,7 @@ fn benchmark_baselines(criterion: &mut Criterion) {
     let mut rendered_rows: Vec<RenderedCaseRow> = Vec::new();
 
     for loaded in &cases {
-        let mut eligible = support::baselines(loaded.leaves, QUICKSCORER_LEAF_LIMIT);
-        eligible.extend(support::ENGINES);
+        let eligible = study_baselines(loaded.leaves);
         let mut prepared: Vec<(Baseline, Box<dyn Predictor>)> = Vec::with_capacity(eligible.len());
         let mut prep_errors: Vec<String> = Vec::new();
 

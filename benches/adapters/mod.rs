@@ -7,10 +7,11 @@
 
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bosk::{LgbModel, Model};
 use quickscorer::QuickScorer;
+use spinney_bench_provenance::{GeneratedCase, generated_cases, generated_settings};
 
 use crate::support::Baseline;
 
@@ -388,6 +389,103 @@ where
     })
 }
 
+struct GeneratedAdapter {
+    raw: spinney_bench_provenance::GeneratedRaw,
+    rows: Vec<Vec<f64>>,
+}
+
+impl Predictor for GeneratedAdapter {
+    fn predict_row(&mut self, row_index: usize) -> f64 {
+        (self.raw)(&self.rows[row_index]).expect("validated row width")
+    }
+}
+
+/// Find the generated case bound to the directory that holds `model_path`.
+fn bound_case<'a>(
+    cases: &'a [GeneratedCase],
+    model_path: &Path,
+) -> Result<&'a GeneratedCase, PrepareError> {
+    let parent = match model_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if parent.is_symlink() {
+        return Err(PrepareError::Failed(format!(
+            "generated case directory cannot be a symlink: {}",
+            parent.display()
+        )));
+    }
+    let dir = fs::canonicalize(parent).map_err(|err| {
+        PrepareError::Failed(format!("cannot resolve {}: {err}", parent.display()))
+    })?;
+    cases
+        .iter()
+        .find(|case| Path::new(case.case_dir) == dir)
+        .ok_or_else(|| {
+            PrepareError::Failed(format!(
+                "{} is not a case generated for this build; rerun scripts/bench_static.py",
+                dir.display()
+            ))
+        })
+}
+
+/// Directory for `lleaves` artifacts. Static studies use only the fresh cache
+/// the driver bound to the case, so no case-local native library is loaded.
+fn lleaves_cache_dir(
+    settings: Option<&str>,
+    cases: &[GeneratedCase],
+    model_path: &Path,
+) -> Result<PathBuf, PrepareError> {
+    match settings {
+        Some(_) => Ok(PathBuf::from(bound_case(cases, model_path)?.lleaves_cache)),
+        None => Ok(model_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(".spinney-lleaves")),
+    }
+}
+
+/// Resolve the generated raw function before timing. Fail unless `model` is
+/// exactly the snapshot generated for this case directory.
+fn prepare_generated(
+    settings: Option<&str>,
+    cases: &[GeneratedCase],
+    model_path: &Path,
+    model: &[u8],
+    rows: &[Vec<f64>],
+) -> Result<PreparedBaseline, PrepareError> {
+    let settings = settings.ok_or_else(|| {
+        PrepareError::Failed(
+            "no generated scorers in this build; run scripts/bench_static.py".to_string(),
+        )
+    })?;
+    let case = bound_case(cases, model_path)?;
+    if case.model != model {
+        return Err(PrepareError::Failed(format!(
+            "{} differs from the model generated for this case; rerun scripts/bench_static.py",
+            model_path.display()
+        )));
+    }
+    let raw = case.raw;
+    if let Some(index) = rows.iter().position(|row| raw(row).is_none()) {
+        return Err(PrepareError::Failed(format!(
+            "generated scorer rejected the width of evaluation row {index}"
+        )));
+    }
+    Ok(PreparedBaseline {
+        predictor: Box::new(GeneratedAdapter {
+            raw,
+            rows: rows.to_vec(),
+        }),
+        detail: BaselineDetail {
+            baseline: Baseline::Generated,
+            version: format!("spinney {} static_trees", env!("CARGO_PKG_VERSION")),
+            library_path: None,
+            settings: format!("predict_raw, f64, {settings}"),
+        },
+    })
+}
+
 /// Prepare one baseline adapter outside the timed prediction loop.
 pub fn prepare_baseline(
     baseline: Baseline,
@@ -400,6 +498,13 @@ pub fn prepare_baseline(
     let validated = validate_model_file(model_path, features)?;
 
     match baseline {
+        Baseline::Generated => prepare_generated(
+            generated_settings(),
+            generated_cases(),
+            model_path,
+            validated.content.as_bytes(),
+            rows,
+        ),
         Baseline::Naive => prepare_spinney::<spinney::Naive>(baseline, &validated.content, rows),
         Baseline::Scorer => prepare_spinney::<spinney::Scorer>(baseline, &validated.content, rows),
         Baseline::Ranked => prepare_spinney::<spinney::Ranked>(baseline, &validated.content, rows),
@@ -446,8 +551,8 @@ pub fn verify_baseline_agreement(
             ));
         }
 
-        if crate::support::ENGINES.contains(&baseline) && reference.to_bits() != candidate.to_bits()
-        {
+        let exact = baseline == Baseline::Generated || crate::support::ENGINES.contains(&baseline);
+        if exact && reference.to_bits() != candidate.to_bits() {
             return Err(format!(
                 "{baseline:?} raw score mismatch on row {row_idx}: expected {reference}, got {candidate}"
             ));
@@ -1373,10 +1478,11 @@ pub(crate) mod unix_ffi {
             env_info.cc
         );
         let settings_key = lleaves_settings_key(&env_key);
-        let dir = model_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(".spinney-lleaves");
+        let dir = super::lleaves_cache_dir(
+            super::generated_settings(),
+            super::generated_cases(),
+            model_path,
+        )?;
         let (obj_path, lib_path) = lleaves_artifact_paths(
             &dir.join("model.txt"),
             model_content.as_bytes(),
@@ -1435,4 +1541,84 @@ fn prepare_lleaves(
     Err(PrepareError::PrerequisiteUnavailable(
         "lleaves shared library loading is supported on Unix targets only".to_string(),
     ))
+}
+
+// The `baselines` bench (harness = false) compiles this module without running it.
+#[cfg(test)]
+#[allow(dead_code)]
+mod static_tests {
+    use super::*;
+
+    fn left(_row: &[f64]) -> Option<f64> {
+        Some(1.0)
+    }
+
+    fn leak(path: &Path) -> &'static str {
+        Box::leak(path.to_str().unwrap().to_owned().into_boxed_str())
+    }
+
+    /// Two bound cases, `a` and `b`, with distinct models and private caches.
+    fn fixture(name: &str) -> (PathBuf, Vec<GeneratedCase>) {
+        let root =
+            std::env::temp_dir().join(format!("spinney-static-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cases = ["a", "b"].map(|case| {
+            let dir = root.join(case);
+            fs::create_dir_all(&dir).unwrap();
+            let model: &'static [u8] = Box::leak(format!("model {case}").into_bytes().into());
+            fs::write(dir.join("model.txt"), model).unwrap();
+            GeneratedCase {
+                case_dir: leak(&fs::canonicalize(&dir).unwrap()),
+                model,
+                lleaves_cache: leak(&root.join("private").join(case)),
+                raw: left,
+            }
+        });
+        (root, cases.into())
+    }
+
+    #[test]
+    fn generated_scorer_is_bound_to_its_case_directory() {
+        let (root, cases) = fixture("swap");
+        let rows = [vec![0.0]];
+        let a = root.join("a/model.txt");
+        let ready = prepare_generated(Some("s"), &cases, &a, cases[0].model, &rows);
+        assert!(ready.is_ok());
+        // Case b's registered model placed in case a must not resolve.
+        fs::write(&a, cases[1].model).unwrap();
+        assert!(prepare_generated(Some("s"), &cases, &a, cases[1].model, &rows).is_err());
+        let other = root.join("c");
+        fs::create_dir_all(&other).unwrap();
+        let c = other.join("model.txt");
+        assert!(prepare_generated(Some("s"), &cases, &c, cases[0].model, &rows).is_err());
+        assert!(prepare_generated(None, &cases, &a, cases[0].model, &rows).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_another_generated_case_cannot_replace_a_case() {
+        let (root, cases) = fixture("alias");
+        let a = root.join("a");
+        fs::rename(&a, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), &a).unwrap();
+        assert!(bound_case(&cases, &a.join("model.txt")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn static_studies_never_use_case_local_lleaves_artifacts() {
+        let (root, cases) = fixture("cache");
+        let model = root.join("b/model.txt");
+        let local = root.join("b/.spinney-lleaves");
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join("lleaves-planted.dylib"), b"not trusted").unwrap();
+        assert_eq!(lleaves_cache_dir(None, &cases, &model).unwrap(), local);
+        let private = lleaves_cache_dir(Some("s"), &cases, &model).unwrap();
+        assert_eq!(private, root.join("private/b"));
+        assert!(!private.starts_with(root.join("b")));
+        let unknown = root.join("model.txt");
+        assert!(lleaves_cache_dir(Some("s"), &cases, &unknown).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

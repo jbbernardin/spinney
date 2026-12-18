@@ -6,6 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// Names a generated Rust registry written by `scripts/bench_static.py`.
+const REGISTRY_ENV: &str = "SPINNEY_BENCH_STATIC_REGISTRY";
+
 fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     println!("cargo:rerun-if-env-changed=RUSTFLAGS");
@@ -59,6 +62,8 @@ fn main() {
     println!("cargo:rustc-env=SPINNEY_BOSK_VERSION={bosk_ver}");
     println!("cargo:rustc-env=SPINNEY_CRITERION_VERSION={criterion_ver}");
     println!("cargo:rustc-env=SPINNEY_QUICKSCORER_VERSION={quickscorer_ver}");
+
+    stage_registry();
 }
 
 /// Extract `version` (and git revision if present) for a named package in `Cargo.lock`.
@@ -102,4 +107,29 @@ fn extract_lock_package(lock_text: &str, package_name: &str) -> Option<String> {
         }
     }
     Some(ver)
+}
+
+/// Stage the trusted SPINNEY_BENCH_STATIC_REGISTRY in OUT_DIR or emit an
+/// empty fallback. Track both the environment and the selected input file.
+fn stage_registry() {
+    println!("cargo:rerun-if-env-changed={REGISTRY_ENV}");
+    let out_dir = env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR for build scripts");
+    let staged = Path::new(&out_dir).join("static_registry.rs");
+    let code = match env::var_os(REGISTRY_ENV) {
+        Some(path) => {
+            let path = Path::new(&path);
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::read_to_string(path).unwrap_or_else(|err| {
+                panic!(
+                    "{REGISTRY_ENV} names {}, which cannot be read: {err}",
+                    path.display()
+                )
+            })
+        }
+        None => "const STATIC_SETTINGS: Option<&str> = None;\n\
+                 static STATIC_CASES: &[GeneratedCase] = &[];\n"
+            .to_string(),
+    };
+    fs::write(&staged, code)
+        .unwrap_or_else(|err| panic!("failed to write {}: {err}", staged.display()));
 }
