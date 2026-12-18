@@ -1,9 +1,15 @@
 name: Native baselines
 
+# TODO: Limit this workflow to pull requests targeting main or dev.
 on:
   push:
     branches: [main, dev]
   pull_request:
+
+# TODO: Supersede older runs of this workflow for the same pull request.
+# concurrency:
+#   group:
+#   cancel-in-progress:
 
 jobs:
   adapters:
