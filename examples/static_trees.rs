@@ -17,16 +17,16 @@
 //!
 //! Missing values follow the same rules as the library. A split whose `NaN`
 //! route is known compiles to `x <= t` or `!(x > t)`. LightGBM's near-zero
-//! normalization is computed once per feature, and only for features with a
+//! normalization is computed once per feature per block, only for features with a
 //! split whose threshold lies in `[-kZeroThreshold, kZeroThreshold)`, the only
 //! range where it can change the outcome. Zero-as-missing splits share one
-//! hoisted `|x| > kZeroThreshold` predicate per feature.
+//! hoisted `|x| > kZeroThreshold` predicate per feature in each block.
 //!
 //! Paths deeper than 32 splits continue in helper functions, so the compiler
-//! never sees deeply nested expressions. `predict_raw` computes every derived
-//! feature value once and passes the ones helpers read in a `Features` struct,
-//! so no normalization repeats within a prediction. Only numbers produced by the
-//! generator are emitted, never feature names or other model text.
+//! never sees deeply nested expressions. The default scorer computes derived
+//! features once per prediction. With blocks, each block computes its own
+//! features once and shares them with its helpers. The generator emits only
+//! numeric model data. Feature names and other model text are excluded.
 //!
 //! # Blocks
 //!
@@ -37,7 +37,7 @@
 //! a time, so the result is the same left fold as the default output. Each
 //! block loads and derives only the feature values its own trees read, and
 //! its deep-subtree helpers take a block-specific features struct. Smaller
-//! functions may ease register pressure and compile time; the best `N`
+//! functions may reduce register pressure and compile time. The best `N`
 //! depends on the model and must be measured.
 //!
 //! # Limitations
@@ -216,7 +216,7 @@ impl<'a> Generator<'a> {
         }
 
         // Helpers read derived values computed once by the caller, passed in
-        // a struct, so normalization never repeats within a prediction.
+        // a struct, so helpers never repeat normalization within a block.
         let mut shared: BTreeMap<usize, Uses> = BTreeMap::new();
         for (_, helper) in &helper_bodies {
             for (&f, &uses) in &helper.used {
@@ -456,7 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let (Some(path), None) = (path, args.next()) else {
-        return Err("usage: static_trees <model.txt>".into());
+        return Err("usage: static_trees [--block-trees <N>] <model.txt>".into());
     };
     let text = std::fs::read_to_string(&path)?;
     print!("{}", generate(&text)?);
