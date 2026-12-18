@@ -153,6 +153,8 @@ def _validate(fit: np.ndarray, real: np.ndarray, synthetic: np.ndarray) -> None:
 
 def audit(fit: Path, real: Path, synthetic: Path, seed: int) -> dict[str, Any]:
     """Validate CSVs or raise ValueError, then return the JSON-ready report."""
+    if not 0 <= seed < 2**32:
+        raise ValueError("seed must be between 0 and 4294967295")
     fit_rows, real_rows, synthetic_rows = (_load(Path(p)) for p in (fit, real, synthetic))
     _validate(fit_rows, real_rows, synthetic_rows)
     n = len(real_rows)
@@ -192,12 +194,15 @@ def audit(fit: Path, real: Path, synthetic: Path, seed: int) -> dict[str, Any]:
 
 def _diagnostics(fit: np.ndarray, real: np.ndarray, synthetic: np.ndarray) -> dict[str, Any]:
     """Descriptive comparisons that never vote. Only these use the fit rows."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        gap = np.abs(np.corrcoef(real.T) - np.corrcoef(synthetic.T))
-    # Only distinct column pairs count. Constant columns have no defined
-    # correlation, so pairs involving them are skipped.
-    pairs = gap[np.triu_indices(len(gap), k=1)]
-    defined = pairs[np.isfinite(pairs)]
+    # Decimal constants can have a nonzero computed variance from rounding.
+    valid = (real != real[0]).any(axis=0) & (synthetic != synthetic[0]).any(axis=0)
+    defined = np.empty(0)
+    if valid.sum() >= 2:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a = np.corrcoef(real[:, valid], rowvar=False)
+            b = np.corrcoef(synthetic[:, valid], rowvar=False)
+        pairs = np.abs(a - b)[np.triu_indices(len(a), k=1)]
+        defined = pairs[np.isfinite(pairs)]
     tree = cKDTree(fit[:, :-1])
     return {
         "ks": [float(ks_2samp(a, b).statistic) for a, b in zip(real.T, synthetic.T)],

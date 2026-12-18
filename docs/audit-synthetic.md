@@ -6,6 +6,10 @@ Use Python with NumPy, SciPy and scikit-learn. Run from the repository root.
 python scripts/audit_synthetic.py --fit fit.csv --real holdout.csv --synthetic sample.csv --seed 17
 ```
 
+Use an integer seed from 0 through 4294967295. Tiny samples can produce
+constant predictions even on a shuffled control. Treat those runs as smoke
+tests only.
+
 Supply finite, headerless numeric CSVs with the same feature columns followed
 by one target. Reserve the real holdout before fitting or tuning the generator.
 Use equal even real and synthetic counts of at least 4, preferably multiples
