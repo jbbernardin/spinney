@@ -127,11 +127,28 @@ def write_case(source: Path, destination: Path, rows: np.ndarray, seed: int) -> 
     (destination / "case.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
+def _check_paths(fit: Path, output: Path, case_from: Path | None,
+                 case_out: Path | None) -> None:
+    """Reject an output path that aliases the fit file or lies inside either case directory.
+
+    Resolve symbolic links and compare existing files by identity, so neither
+    an alias of the fit nor of a protected case file can be overwritten, and
+    the exported rows.csv cannot be replaced by the five-column output.
+    """
+    target = output.resolve()
+    if target == fit.resolve() or (output.exists() and fit.exists() and output.samefile(fit)):
+        raise ValueError("output must differ from fit")
+    for directory in (case_from, case_out):
+        if directory is not None and target.is_relative_to(directory.resolve()):
+            raise ValueError(f"output must lie outside {directory}")
+
+
 def main() -> None:
     """Read --fit, --count and --seed, then write --output as two-decimal CSV.
 
     Accept --case-from and --case-out together. Report errors on stderr
-    with nonzero exit status and protect the fit file from overwrite.
+    with nonzero exit status. Check every path before writing anything so
+    the fit and both case directories are protected from overwrite.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-from", type=Path,
@@ -146,8 +163,7 @@ def main() -> None:
     if bool(args.case_from) != bool(args.case_out):
         parser.error("--case-from and --case-out must be supplied together")
     try:
-        if args.fit.resolve() == args.output.resolve():
-            raise ValueError("output must differ from fit")
+        _check_paths(args.fit, args.output, args.case_from, args.case_out)
         fit = np.loadtxt(args.fit, delimiter=",", ndmin=2)
         rows = rotate(fit, args.count, args.seed)
         if args.case_from:

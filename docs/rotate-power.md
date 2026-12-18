@@ -20,7 +20,8 @@ count below the fit size can fail.
 For a paired benchmark, append `--case-from work/cases/power_plant_real
 --case-out work/cases/power_plant_rotated`. Use the same training split.
 The new case reuses the model and calibration and scores the four
-generated features. Keep evaluation data separate.
+generated features. Keep evaluation data separate. The script refuses an
+`--output` path equal to the fit file or inside either case directory.
 
 This experiment produces synthetic modifications of Pınar Tüfekci and
 Heysem Kaya's [Combined Cycle Power Plant](https://archive.ics.uci.edu/dataset/294/combined+cycle+power+plant)
