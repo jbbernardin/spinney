@@ -9,7 +9,11 @@ pub fn predict_raw(row: &[f64]) -> Option<f64>;
 pub fn predict(row: &[f64]) -> Option<f64>;
 ```
 
-No speed claim is made here. Measure the result on your own model and rows.
+Pass `--pool all`, `--pool leaves` or `--pool thresholds` to share constants
+by bit pattern during generation. The plain, training and final builds all
+use that same source. Omitting the flag preserves the default generator.
+Pooling can reduce instruction size or add memory traffic.
+Measure the result on your own model and rows.
 
 ## Offline toolchain and case files
 
