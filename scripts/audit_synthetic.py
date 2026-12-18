@@ -20,6 +20,11 @@ from sklearn.preprocessing import StandardScaler
 
 THRESHOLD = 0.55
 BOOTSTRAP = 2000
+# Upper bound on sampled scores held at once while bootstrapping.
+BATCH_SCORES = 1 << 22
+SHUFFLED_NOTE = ("Shuffled control intervals treat both classes as independent, but "
+                 "the shuffled rows are permutations of the same real rows. They are "
+                 "descriptive only and never affect screen or equivalent.")
 CAVEAT = ("Passing cannot prove indistinguishability or privacy. It only means "
           "these detectors, at this sample size, found no gap beyond the margin.")
 
@@ -50,14 +55,25 @@ def _auc(negative: np.ndarray, positive: np.ndarray) -> np.ndarray:
 
 
 def estimate(negative: np.ndarray, positive: np.ndarray, seed: int) -> Estimate:
-    """Compare held-out scores using stratified bootstrap or DeLong uncertainty."""
+    """Held-out AUC with a stratified bootstrap percentile 95% interval.
+
+    Each class is resampled with replacement independently of the other, which
+    assumes the two score sets are independent samples. Replicates run in
+    batches so working memory stays near ``BATCH_SCORES`` scores, and only the
+    scalar AUCs are kept.
+    """
     negative, positive = np.asarray(negative, float), np.asarray(positive, float)
     auc = float(_auc(negative, positive))
     rng = np.random.default_rng(seed)
-    # Resample each class separately so every replicate keeps the class sizes.
-    neg = negative[rng.integers(len(negative), size=(BOOTSTRAP, len(negative)))]
-    pos = positive[rng.integers(len(positive), size=(BOOTSTRAP, len(positive)))]
-    low, high = np.percentile(_auc(neg, pos), [2.5, 97.5])
+    n, m = len(negative), len(positive)
+    batch = max(1, BATCH_SCORES // (n + m))
+    replicates = []
+    for start in range(0, BOOTSTRAP, batch):
+        size = min(batch, BOOTSTRAP - start)
+        neg = negative[rng.integers(n, size=(size, n))]
+        pos = positive[rng.integers(m, size=(size, m))]
+        replicates.append(_auc(neg, pos))
+    low, high = np.percentile(np.concatenate(replicates), [2.5, 97.5])
     return Estimate(auc=auc, folded=max(auc, 1 - auc), ci95=[float(low), float(high)])
 
 
@@ -151,6 +167,8 @@ def audit(fit: Path, real: Path, synthetic: Path, seed: int) -> dict[str, Any]:
                              real_test, synthetic_perm[half:]), seed)
     groups = [real_perm[i * quarter:(i + 1) * quarter] for i in range(4)]
     real_vs_real = _compare(Split(*groups), seed)
+    # Each shuffled half reuses its own real rows, so its intervals are only
+    # descriptive (see SHUFFLED_NOTE).
     shuffled = _compare(Split(real_train, _shuffle_columns(real_train, rng),
                               real_test, _shuffle_columns(real_test, rng)), seed)
 
@@ -165,6 +183,7 @@ def audit(fit: Path, real: Path, synthetic: Path, seed: int) -> dict[str, Any]:
         "primary": primary,
         "real_vs_real": real_vs_real,
         "shuffled": shuffled,
+        "shuffled_note": SHUFFLED_NOTE,
         "diagnostics": _diagnostics(fit_rows, real_rows, synthetic_rows),
         **decisions(votes),
         "caveat": CAVEAT,
@@ -175,8 +194,10 @@ def _diagnostics(fit: np.ndarray, real: np.ndarray, synthetic: np.ndarray) -> di
     """Descriptive comparisons that never vote. Only these use the fit rows."""
     with np.errstate(divide="ignore", invalid="ignore"):
         gap = np.abs(np.corrcoef(real.T) - np.corrcoef(synthetic.T))
-    # Constant columns have no defined correlation, so they are skipped.
-    defined = gap[np.isfinite(gap)]
+    # Only distinct column pairs count. Constant columns have no defined
+    # correlation, so pairs involving them are skipped.
+    pairs = gap[np.triu_indices(len(gap), k=1)]
+    defined = pairs[np.isfinite(pairs)]
     tree = cKDTree(fit[:, :-1])
     return {
         "ks": [float(ks_2samp(a, b).statistic) for a, b in zip(real.T, synthetic.T)],
