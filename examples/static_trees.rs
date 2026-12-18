@@ -170,6 +170,19 @@ pub fn predict(row: &[f64]) -> Option<f64> {{
     ))
 }
 
+/// Generate a scorer with the same interface and errors as [`generate`].
+///
+/// Each non-inlined block folds at most `block_trees` consecutive trees into
+/// the incoming `f64` sum, preserving file order and rounding at every step.
+/// Zero is invalid. A limit larger than the ensemble fits it in one block.
+#[cfg_attr(test, allow(dead_code))]
+pub fn generate_with_blocks(text: &str, block_trees: usize) -> Result<String, String> {
+    todo!(
+        "generate blocks of {block_trees} trees from {} bytes",
+        text.len()
+    )
+}
+
 /// Source for one function body and the feature locals it reads.
 #[derive(Default)]
 struct Body {
@@ -319,11 +332,24 @@ fn literal(value: f64) -> String {
     format!("f64::from_bits({:#018x})", value.to_bits())
 }
 
+/// Parse `N <model.txt>` after `--block-trees` and call [`generate_with_blocks`].
+/// Report invalid arguments or model errors before writing any output.
+fn block_source(
+    _args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    todo!("parse block arguments")
+}
+
 /// Read one model path and write generated source to stdout.
 #[cfg_attr(test, allow(dead_code))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let (Some(path), None) = (args.next(), args.next()) else {
+    let path = args.next();
+    if path.as_deref() == Some(std::ffi::OsStr::new("--block-trees")) {
+        print!("{}", block_source(args)?);
+        return Ok(());
+    }
+    let (Some(path), None) = (path, args.next()) else {
         return Err("usage: static_trees <model.txt>".into());
     };
     let text = std::fs::read_to_string(&path)?;
