@@ -18,7 +18,7 @@ Only the first worksheet of `CCPP/Folds5x2_pp.xlsx` in
 
 1. Keep the first observed row for each distinct (AT, V, AP, RH) tuple.
 2. Shuffle the tuples with the seed and assign about 40% to the real
-   evaluation set, 5% to calibration and the remaining 55% to fit.
+   evaluation set (rounded to an even count for detector splits), 5% to calibration and the remaining 55% to fit.
 3. Train one 100-tree, 31-leaf regression booster on fit only.
 4. Synthesize exactly as many rows as the real evaluation set, from fit only.
    Standardize all five fit columns and find each row's 10 nearest other fit
@@ -44,6 +44,9 @@ real and synthetic tables. `OUT/manifest.json` records the seed, partition
 sizes and source provenance.
 
 ## Limits
+
+This is a detectable baseline. Comparing pairs of values against the fit
+set can expose the donor blocks even when each row is new.
 
 Mixing two nearby rows approximates local dependence. It can miss rare
 combinations, smooth tails and create pairings that are physically

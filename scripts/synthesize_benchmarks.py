@@ -52,7 +52,8 @@ def split_rows(rows: Sequence[real.Row], seed: int) -> real.Split:
         first.setdefault(row.features, row)
     keys = sorted(first)
     random.Random(seed).shuffle(keys)
-    evaluation = max(1, round(0.40 * len(keys)))
+    # Equal-size detector train and test partitions for the paired audit.
+    evaluation = max(1, 2 * round(0.20 * len(keys)))
     calibration = max(1, round(0.05 * len(keys)))
     if evaluation + calibration >= len(keys):
         raise ValueError(
@@ -105,7 +106,7 @@ def synthesize(fit: np.ndarray, count: int, seed: int) -> np.ndarray:
     for _ in range(ATTEMPTS_PER_ROW * count):
         if len(result) == count:
             break
-        # A uniform anchor keeps marginals; a near donor keeps local dependence.
+        # Nearby donors approximate local dependence. Rejections can bias marginals.
         anchor = int(rng.integers(rows))
         donor = int(neighbors[anchor, rng.integers(neighbors.shape[1])])
         size = int(rng.integers(2, columns - 1))
@@ -144,13 +145,13 @@ def generate(out: Path, cache: Path, offline: bool, seed: int) -> None:
     held = _table(split.evaluation)
     synthetic = synthesize(fit, len(held), seed)
 
+    booster = real.train(
+        split.train, objective="regression", trees=TREES, leaves=LEAVES, seed=seed
+    )
     out.mkdir(parents=True, exist_ok=True)
     for name, table in (("fit", fit), ("real", held), ("synthetic", synthetic)):
         generate_benchmarks._write_rows_csv(out / f"{name}.csv", table)
 
-    booster = real.train(
-        split.train, objective="regression", trees=TREES, leaves=LEAVES, seed=seed
-    )
     for name, table in zip(CASES, (held, synthetic)):
         case = out / "cases" / name
         generate_benchmarks._write_case(
