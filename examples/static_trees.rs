@@ -40,6 +40,12 @@
 //! functions may reduce register pressure and compile time. The best `N`
 //! depends on the model and must be measured.
 //!
+//! # Experimental constant pooling
+//!
+//! `static_trees --pool leaves|thresholds|all model.txt` selects which model
+//! constants to share in static arrays. Without this option constants stay
+//! inline. Measure code size and latency on the target machine.
+//!
 //! # Limitations
 //!
 //! - Supports exactly the models `spinney::Model` accepts.
@@ -55,6 +61,45 @@ const MAX_INLINE_DEPTH: usize = 32;
 
 /// LightGBM's `kZeroThreshold`, a float32 constant widened to double.
 const ZERO_THRESHOLD: f64 = 1e-35_f32 as f64;
+
+/// Which constants the optional `--pool` experiment stores in static arrays.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum PoolMode {
+    Leaves,
+    Thresholds,
+    All,
+}
+
+/// Generator-side table of exact constants shared across trees and helpers.
+#[derive(Default)]
+#[allow(dead_code)]
+pub(crate) struct ValuePool {
+    indices: BTreeMap<u64, usize>,
+    values: Vec<f64>,
+}
+
+#[allow(dead_code)]
+impl ValuePool {
+    /// Return a stable, dense index, sharing entries only for identical bits.
+    pub(crate) fn intern(&mut self, _value: f64) -> usize {
+        todo!("intern model constants by their f64 bits")
+    }
+
+    /// Return the unique constants in array index order for emission.
+    pub(crate) fn values(&self) -> &[f64] {
+        todo!("provide the indexed constants")
+    }
+}
+
+/// Generate the same scorer API as [`generate`] with selected constants pooled.
+/// Emit exact `from_bits` entries, bind each array reference through
+/// `std::hint::black_box` once in `predict_raw`, and pass it to helpers
+/// for constant-index loads.
+#[allow(dead_code)]
+pub fn generate_with_pool(_text: &str, _mode: PoolMode) -> Result<String, String> {
+    todo!("generate a pooled scorer")
+}
 
 /// Parse model text with `spinney::Model` and emit safe, self-contained Rust.
 ///
@@ -446,11 +491,22 @@ fn block_source(
     Ok(generate_with_blocks(&text, size)?)
 }
 
+/// Parse the mode and model path following `--pool` and call [`generate_with_pool`].
+fn pool_source(
+    _args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    todo!("parse --pool leaves|thresholds|all <model.txt>")
+}
+
 /// Read one model path and write generated source to stdout.
 #[cfg_attr(test, allow(dead_code))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next();
+    if path.as_deref() == Some(std::ffi::OsStr::new("--pool")) {
+        print!("{}", pool_source(args)?);
+        return Ok(());
+    }
     if path.as_deref() == Some(std::ffi::OsStr::new("--block-trees")) {
         print!("{}", block_source(args)?);
         return Ok(());
