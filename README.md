@@ -81,6 +81,26 @@ the first subtree clears its leaf bits. The first remaining bit in traversal ord
 selects the leaf. Multiple words represent larger trees, so the same method
 works beyond 128 leaves.
 
+### Ranked
+
+Use `text.parse::<spinney::Ranked>()?` to compare each input with the
+distinct thresholds for its feature once per row. Each split then compares
+integer ranks. This preserves exact threshold ties. The compact layout
+handles up to 256 used features and 255 distinct cuts per feature, with
+16-bit offsets within each tree. For other layouts or special missing
+modes, Ranked falls back to Flat or Naive.
+
+### Calibrated
+
+When you have representative rows, use
+`spinney::Calibrated::new(&text, &calibration_rows)?` with a slice of
+`&[f64]` rows. It times Flat, Scorer and the compact Ranked engine when
+available. It retains the winner and exposes the choice through `engine()`.
+This adds startup time and temporarily holds multiple layouts. Use separate
+rows for measuring performance. Empty calibration prefers Flat.
+
+The benchmark tables below describe the original three-engine study.
+
 ## Correctness
 
 The [fixture generator](scripts/generate_fixtures.py) reloads each saved

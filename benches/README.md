@@ -2,7 +2,9 @@
 
 See the [three-engine comparison](scorer-results.md) for measurements of
 Naive, Flat and Scorer with every eligible baseline.
-All three engines must match LightGBM raw scores bit for bit before timing.
+The current harness also measures Ranked. All four engines must match
+LightGBM raw scores bit for bit before timing. Calibrated needs independent
+calibration rows and is excluded from this fixed-engine comparison.
 The [earlier Flat and Naive study](flat-results.md) predates Scorer.
 
 Single-row inference latency study for `spinney` baselines (`lightgbm_c_api`,
