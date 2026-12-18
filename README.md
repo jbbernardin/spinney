@@ -101,6 +101,14 @@ rows for measuring performance. Empty calibration prefers Flat.
 
 The benchmark tables below describe the original three-engine study.
 
+### Compiled masks for small fixed models
+
+[mask_trees](examples/mask_trees.rs) generates a standalone Rust scorer for
+models with at most 32 leaves per tree, subject to a table size limit. It
+intersects one mask row per used feature. This favors narrow inputs. Use
+[`bench_static.py --mask`](docs/bench-static.md) to measure a fixed model
+against the same native baselines.
+
 ## Correctness
 
 The [fixture generator](scripts/generate_fixtures.py) reloads each saved

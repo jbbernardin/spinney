@@ -479,7 +479,7 @@ fn prepare_generated(
         }),
         detail: BaselineDetail {
             baseline: Baseline::Generated,
-            version: format!("spinney {} static_trees", env!("CARGO_PKG_VERSION")),
+            version: format!("spinney {}", env!("CARGO_PKG_VERSION")),
             library_path: None,
             settings: format!("predict_raw, f64, {settings}"),
         },

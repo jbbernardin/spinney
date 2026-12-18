@@ -568,7 +568,7 @@ pub(crate) fn format_report(
     if rows.iter().any(|row| row.baseline == Baseline::Generated) {
         let _ = writeln!(
             out,
-            "- `generated` is Rust emitted by the `static_trees` example for each exact `model.txt` in this run and compiled into the harness. It must match every LightGBM raw score bit for bit. Its timings include no load or compile cost."
+            "- `generated` is Rust emitted by the generator listed in the settings for each exact `model.txt` in this run and compiled into the harness. It must match every LightGBM raw score bit for bit. Its timings include no load or compile cost."
         );
     }
     if qs_total_cases > 0 {
