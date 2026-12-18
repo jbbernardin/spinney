@@ -1,7 +1,9 @@
 # Real-data benchmarks
 
-This opt-in generator is specified here for the implementation stage.
-The current skeleton cannot generate cases yet.
+`scripts/generate_real_benchmarks.py` is an opt-in generator for LightGBM
+cases trained on public UCI tables. It writes to its own directory, separate
+from the default grid produced by `scripts/generate_benchmarks.py`, and reuses
+that script's case writer so the benchmark harness reads both the same way.
 
 ## Sources and attribution
 
@@ -17,8 +19,11 @@ UCI Machine Learning Repository distributes these datasets under
 Keep the archives and generated cases local under `target/`. Supply the original
 ZIP files in the cache for offline use. Omit `--offline` to fetch missing files
 from `https://archive.ics.uci.edu/static/public/<id>/<filename>`. The generator
-must check SHA-256 on every read, including cache hits. If a digest differs,
-check the file against its source before replacing it.
+checks SHA-256 on every read, including cache hits, and caches a download
+only after its digest matches. A cached file with the wrong digest is an
+error and is never replaced automatically. Check it against its source
+before you replace it. Only the named member of each archive is read, in
+memory, with a 64 MiB size cap. Nothing is extracted to disk.
 
 ## Transformations and outputs
 
@@ -30,22 +35,26 @@ in different orders. Predict PE from AT, V, AP and RH. Both wine and power
 plant use regression. Preserve numerical column order and reject malformed
 or nonfinite rows.
 
-Use a seeded split of whole feature tuples so duplicates stay together
-even when their labels differ. Train both sizes on the same training rows
-for each table, with 32 trees and at most 15 leaves per tree for small
-cases and 100 trees and at most 31 leaves per tree for regular cases.
+Use a seeded split (seed 42) of whole feature tuples so duplicates stay
+together even when their labels differ. Evaluation and calibration each get
+whole groups up to a fifth of the table, capped at 256 rows, and the rest
+trains. Train both sizes on the same training rows for each table, with 32
+trees and at most 15 leaves per tree for small cases and 100 trees and at
+most 31 leaves per tree for regular cases.
 
-The manifest lists eight case directories and records source filenames and
-SHA-256 digests. Each case contains `model.txt`, `case.json`, up to 256
-evaluation rows in `rows.csv` and separate `calibration.csv` rows reserved
-for future use. Both CSVs contain only features and have no header.
+The manifest lists eight case directories, named `<dataset>_<trees>x<leaves>`
+with datasets `banknote`, `wine_red`, `wine_white` and `power_plant`. It also
+records each source's title, creators, license, URL, filename and SHA-256
+digest, per-table partition sizes, the seed and the transformations above.
+Each case contains `model.txt`, `case.json`, up to 256 evaluation rows in
+`rows.csv` and separate `calibration.csv` rows reserved for future use. Both CSVs contain only features and have no header.
 
 ## Native benchmark workflow
 
 Follow the [native setup](../benches/README.md#running-benchmarks) for the
 benchmark environment, including the macOS OpenMP instructions if needed.
 Add openpyxl for the power plant workbook. From the repository root, with
-the cache prefilled, run the following after implementation.
+the cache prefilled, run the following.
 
 ```sh
 uv pip install --python target/bench-venv/bin/python openpyxl
@@ -57,7 +66,7 @@ SPINNEY_PYTHON=target/bench-venv/bin/python \
 SPINNEY_RUN_ID=real-data cargo bench --bench baselines
 ```
 
-Use a clean output directory because the harness discovers every case
-subdirectory containing `case.json`. Keep the manifest and Python package
-versions with the report at `target/real-benchmarks/report-real-data.md`.
+The generator refuses a nonempty output directory because the harness
+discovers every case subdirectory containing `case.json`. Keep the manifest
+and Python package versions with the report at `target/real-benchmarks/report-real-data.md`.
 Compare baselines within one run and retain the harness correctness checks.
