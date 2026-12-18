@@ -10,6 +10,10 @@ on:
       - tests/test_optimized.py
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -20,7 +24,22 @@ jobs:
   generate:
     runs-on: ubuntu-24.04
     steps:
+      # Download and authenticate the archive before checking out any PR code.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Fetch pinned UCI source
+        run: |
+          python3 -B - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from scripts.generate_real_benchmarks import POWER, archive_bytes
+          archive_bytes(POWER, Path(os.environ["RUNNER_TEMP"]) / "uci-cache", False)
+          PYTHON
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -34,17 +53,18 @@ jobs:
       - name: Generate inputs once
         env:
           OMP_NUM_THREADS: '1'
-        run: python -B -m scripts.optimized generate "$INPUTS" --cache target/uci-cache
+        run: python -B -m scripts.optimized generate "$INPUTS" --cache "$RUNNER_TEMP/uci-cache" --offline --source-manifest "$INPUTS-source.json"
       - name: Record generator provenance
         run: |
           mkdir -p target/optimized-generator
+          cp "$INPUTS-source.json" target/optimized-generator/source.json
           {
             echo "commit: $GITHUB_SHA"
             uname -a
             python --version
             python -m pip freeze
             echo "OMP_NUM_THREADS=1"
-            sha256sum target/uci-cache/*
+            sha256sum "$RUNNER_TEMP/uci-cache/"*
             cat "$INPUTS/SHA256SUMS"
           } > target/optimized-generator/provenance.txt
       - uses: actions/upload-artifact@v4
@@ -69,6 +89,8 @@ jobs:
       OMP_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         id: python

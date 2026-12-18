@@ -114,9 +114,9 @@ def verify(root: Path, inventory: frozenset[str] = INVENTORY) -> dict[str, str]:
     return expected
 
 
-def _require_clean_cache(root: Path) -> None:
+def _require_clean_cache(root: Path, cases=CASE_DIRS) -> None:
     """Refuse lleaves caches that the harness would load without recompiling."""
-    for case in CASE_DIRS:
+    for case in cases:
         cache = root / case / LLEAVES_CACHE
         if cache.exists() or cache.is_symlink():
             raise ValueError(f"remove pre-existing native cache before benchmarking: {cache}")

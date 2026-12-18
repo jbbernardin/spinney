@@ -34,7 +34,7 @@ VARIANTS = (("static_trees", False, None), ("pool_all", False, "all"),
 TARGET = 0.10
 
 
-def generate(root: Path, cache: Path, *, offline: bool = False) -> None:
+def generate(root: Path, cache: Path, *, offline: bool = False) -> str:
     """Keep hardware.generate's four cases and add the two paired POWER cases.
 
     Use synthesize_benchmarks.generate with the verified UCI cache, then
@@ -50,7 +50,8 @@ def generate(root: Path, cache: Path, *, offline: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="spinney-power-") as scratch:
         out = Path(scratch) / "power"
         synth.generate(out, cache, offline, seed)
-        count = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["real_rows"]
+        metadata = (out / "manifest.json").read_text(encoding="utf-8")
+        count = json.loads(metadata)["real_rows"]
         fit = np.loadtxt(out / "fit.csv", delimiter=",", ndmin=2)
         rows = smooth_power.smooth(fit, count, seed, centered=True)
         (root / REAL).mkdir()
@@ -59,6 +60,7 @@ def generate(root: Path, cache: Path, *, offline: bool = False) -> None:
         smooth_power.write_case(root / REAL, root / CENTERED, rows, seed, centered=True)
     hardware.write_manifest(root, INVENTORY)
     verify(root)
+    return metadata
 
 
 def verify(root: Path) -> dict[str, str]:
@@ -71,7 +73,7 @@ def verify(root: Path) -> dict[str, str]:
     expected = hardware.verify(root, INVENTORY)
     # hardware.verify tolerates lleaves caches in the original cases. Here
     # every variant uses private caches, so any cache in the inputs is foreign.
-    hardware._require_clean_cache(root)
+    hardware._require_clean_cache(root, CASE_DIRS)
     return expected
 
 
@@ -111,6 +113,15 @@ def benchmark(root: Path, machine: str) -> None:
     to GITHUB_STEP_SUMMARY or stdout. Preserve raw reports on failure.
     """
     expected = verify(root)
+    try:
+        rendered = _measure(root, machine, expected)
+    finally:
+        if verify(root) != expected:
+            raise ValueError("input digests changed during the benchmark")
+    hardware.publish("".join(rendered))
+
+
+def _measure(root: Path, machine: str, expected: dict[str, str]) -> list[str]:
     models = {case: expected[f"{case}/model.txt"] for case in CASE_DIRS}
     stamp = hardware.run_stamp()
     rendered = []
@@ -132,9 +143,8 @@ def benchmark(root: Path, machine: str) -> None:
                     raise ValueError(f"report provenance does not match {machine} {run_id}")
                 summaries.append(summary)
         rendered.append(_render(variant, summaries))
-    if verify(root) != expected:
-        raise ValueError("input digests changed during the benchmark")
-    hardware.publish("".join(rendered))
+    return rendered
+
 
 
 def main() -> None:
@@ -147,6 +157,7 @@ def main() -> None:
         if name == "generate":
             command.add_argument("--cache", type=Path, required=True,
                                  help="directory holding the pinned UCI archive")
+            command.add_argument("--source-manifest", type=Path)
             command.add_argument("--offline", action="store_true",
                                  help="fail instead of downloading on a cache miss")
         if name == "benchmark":
@@ -155,7 +166,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         if args.command == "generate":
-            generate(args.root, args.cache, offline=args.offline)
+            metadata = generate(args.root, args.cache, offline=args.offline)
+            if args.source_manifest:
+                with args.source_manifest.open("x", encoding="utf-8") as dest:
+                    dest.write(metadata)
         elif args.command == "verify":
             verify(args.root)
         else:
