@@ -23,6 +23,11 @@ def _validate(fit: np.ndarray, count: int) -> np.ndarray:
         raise ValueError("fit needs at least two rows")
     if not np.isfinite(fit).all():
         raise ValueError("fit contains non-finite values")
+    rounded = np.round(fit, DECIMALS)
+    # Off-grid inputs could round outside their bounds or onto each other.
+    if not np.allclose(fit, rounded, rtol=0, atol=1e-9):
+        raise ValueError(f"fit values must have at most {DECIMALS} decimals")
+    fit = rounded + 0.0
     if len(np.unique(fit[:, :4], axis=0)) != len(fit):
         raise ValueError("fit has repeated AT,V,AP,RH feature rows")
     if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
@@ -35,7 +40,8 @@ def _validate(fit: np.ndarray, count: int) -> np.ndarray:
 def smooth(fit: np.ndarray, count: int, seed: int) -> np.ndarray:
     """Return count new five-column rows from distinct seeded anchors.
 
-    Require finite rows with unique feature tuples and 1 <= count <= len(fit).
+    Require finite rows with at most two decimals, unique feature tuples and
+    1 <= count <= len(fit).
     Use up to 12 standardized nearest neighbors including PE in the distance.
     Keep anchor V, clip to fit bounds and round to hundredths. Reject feature
     collisions with fit or earlier output. Raise ValueError for invalid inputs
@@ -91,9 +97,9 @@ def main() -> None:
     try:
         fit = np.loadtxt(args.fit, delimiter=",", ndmin=2)
         rows = smooth(fit, args.count, args.seed)
+        np.savetxt(args.output, rows, delimiter=",", fmt=f"%.{DECIMALS}f")
     except (OSError, ValueError, TypeError, RuntimeError) as error:
         sys.exit(f"smooth_power: {error}")
-    np.savetxt(args.output, rows, delimiter=",", fmt=f"%.{DECIMALS}f")
 
 
 if __name__ == "__main__":

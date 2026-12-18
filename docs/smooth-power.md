@@ -1,8 +1,9 @@
 # Power plant synthesis
 
 This opt-in prototype requires Python, NumPy and SciPy. Supply a headerless
-CSV of finite training rows in AT,V,AP,RH,PE order, with unique first four
-columns taken together. Keep all hold-out data separate. Request between
+CSV of finite training rows in AT,V,AP,RH,PE order, with at most two
+decimals per value (the CCPP precision) and unique first four columns
+taken together. Keep all hold-out data separate. Request between
 one and the number of fit rows, inclusive.
 
 ```sh
