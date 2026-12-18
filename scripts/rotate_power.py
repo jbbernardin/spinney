@@ -138,9 +138,18 @@ def _check_paths(fit: Path, output: Path, case_from: Path | None,
     target = output.resolve()
     if target == fit.resolve() or (output.exists() and fit.exists() and output.samefile(fit)):
         raise ValueError("output must differ from fit")
-    for directory in (case_from, case_out):
-        if directory is not None and target.is_relative_to(directory.resolve()):
+    directories = [d for d in (case_from, case_out) if d is not None]
+    for directory in directories:
+        if target.is_relative_to(directory.resolve()):
             raise ValueError(f"output must lie outside {directory}")
+    if not output.exists():
+        return
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for protected in directory.rglob("*"):
+            if protected.is_file() and output.samefile(protected):
+                raise ValueError(f"output must not alias {protected}")
 
 
 def main() -> None:
