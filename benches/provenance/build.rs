@@ -127,7 +127,7 @@ fn stage_registry() {
             })
         }
         None => "const STATIC_SETTINGS: Option<&str> = None;\n\
-                 static STATIC_MODELS: &[(&[u8], GeneratedRaw)] = &[];\n"
+                 static STATIC_CASES: &[GeneratedCase] = &[];\n"
             .to_string(),
     };
     fs::write(&staged, code)
